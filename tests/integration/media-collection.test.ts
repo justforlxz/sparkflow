@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { afterEach, expect, test } from "vitest";
 import { getDb } from "@/lib/db";
@@ -199,43 +198,29 @@ test("最后一张图片可以解除关联，资源夹变成 0 张（AC-01-2）"
 });
 
 /**
- * AC-POOL-8：删资源夹不能带走「迁移遗留」的旧照片。
+ * AC-POOL-8：删资源夹不能带走总资源库里的照片。
  *
- * 必须用旧形状的数据（`collection_id` 非空）才测得到：新路径上传的照片 `collection_id` 是 NULL，
- * 旧外键 `ON DELETE CASCADE` 根本碰不到它们，用新数据跑这条用例等于没测。
+ * 池化之前 `media_asset.collection_id` 是 `ON DELETE CASCADE`，删夹会把照片整批删掉。池化把归属搬到
+ * `collection_asset`（那里的级联只删关联行），原图行必须留下。`MKACG-981` 删掉
+ * `media_asset.collection_id` 之后，`media_asset` 与资源夹之间已没有任何外键，所以这条用例直接校验
+ * 「关联行清零 + 照片行数不变 + 照片仍在总资源库里查得到」。
  */
-test("AC-POOL-8 删除资源夹：迁移遗留的旧照片行数不变，归属被清空为 NULL", async () => {
+test("AC-POOL-8 删除资源夹：关联行清零，照片行数不变且仍在总资源库", async () => {
   const created = await newCollection("集成-旧照片");
-  const legacy = await getDb().mediaAsset.create({
-    data: {
-      collectionId: created.id,
-      sortOrder: 0,
-      storageKey: `media-assets/legacy-${randomUUID()}.png`,
-      fileName: "legacy.png",
-      mimeType: "image/png",
-      size: PNG_BYTES.length,
-    },
-    select: { id: true },
-  });
-  poolAssetIds.push(legacy.id);
+  const legacy = await newPoolAsset("legacy.png");
   await getDb().collectionAsset.create({
     data: { collectionId: created.id, assetId: legacy.id, sortOrder: 0 },
   });
 
   const poolBefore = await poolAssetCount();
+  expect(await linkCount(created.id)).toBe(1);
 
   await deleteCollection(created.id);
 
-  // 关联行随夹删除，照片行必须留下。旧外键是 CASCADE 时这一步会少一行，断言当场失败。
+  // 关联行随夹删除，照片行必须留下：少一行就说明有别的外键在级联删照片。
   expect(await linkCount(created.id)).toBe(0);
   expect(await poolAssetCount()).toBe(poolBefore);
-
-  const survivor = await getDb().mediaAsset.findUnique({
-    where: { id: legacy.id },
-    select: { collectionId: true },
-  });
-  expect(survivor).not.toBeNull();
-  expect(survivor?.collectionId).toBeNull();
+  expect(await repo.findAsset(legacy.id)).not.toBeNull();
 });
 
 /* ---------- 照片池化（AC-POOL-2、AC-POOL-5、AC-POOL-6、AC-POOL-7） ---------- */

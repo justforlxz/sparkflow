@@ -5,9 +5,10 @@
 > **模型已变**（ADR 0012）：照片先进入**总资源库**（照片池），再通过关联表归到资源夹（相册）。
 > 一张照片可以同时属于多个资源夹；删资源夹只删关联，不删照片。
 >
-> **两版发布**（`AGENTS.md` 硬性规则 3「删列/改名拆两个版本」）：本版只建关联表并搬数据，
-> `media_asset.collection_id` 与 `sort_order` 两列**暂时保留**，作为回滚到上一版镜像的兼容列
-> （新代码不写不读）；删这两列在下一版 `MKACG-981`。
+> **两版发布已完成**（`AGENTS.md` 硬性规则 3「删列/改名拆两个版本」）：第一版只建关联表并搬数据，
+> 把 `media_asset.collection_id` 与 `sort_order` 留成回滚兼容列；第二版 `MKACG-981` 已把这两列连同
+> 索引与外键删除。`media_asset` 现在只剩照片本身的字段（含四角框选的 5 列），
+> 照片与资源夹的关系只在 `collection_asset` 上。
 
 ## 目标
 
@@ -29,7 +30,6 @@
 
 - 页面交互细节（列表、弹窗、图片网格的三种状态）属于「媒体资源夹页面」功能。
 - 从外部平台抓取图片。
-- 删掉 `media_asset` 的两列兼容列（`collection_id`、`sort_order`）：留到下一版 `MKACG-981`。
 
 ## 设计契约
 
@@ -47,9 +47,9 @@
 5. 删除资源夹时，其任务、结果、发布记录随数据库外键级联删除；**原图记录与磁盘文件都保留**，
    因为照片属于总资源库（ADR 0012 第 1 条）。只有从总资源库显式删除照片才删文件；
    磁盘删除失败不得让请求失败，只记录日志，避免留下不可删除的脏记录。
-   落实方式是两条外键动作各管一半：`collection_asset.collection_id` 用 `ON DELETE CASCADE` 删关联行，
-   `media_asset.collection_id` 必须用 `ON DELETE SET NULL`——迁移来的历史照片带着旧归属，
-   用 `CASCADE` 会在删夹时把它们整批删掉（AC-POOL-8）。
+   落实方式是 `collection_asset.collection_id` 用 `ON DELETE CASCADE`：删资源夹只删关联行，原图行不动。
+   `media_asset` 与资源夹之间没有任何外键（`MKACG-981` 已删掉旧的 `collection_id` 列），
+   所以删资源夹在数据库层面碰不到照片行（AC-POOL-8）。
 6. 任何资源夹或图片读取接口都必须校验会话（走统一门禁），返回 404 而不是 403 以避免泄露存在性。
 
 ### SHOULD
@@ -123,7 +123,12 @@
 | --- | --- |
 | AC-POOL-1 | `tests/integration/migration-pool.test.ts` |
 | AC-POOL-2 ~ AC-POOL-7 | `tests/integration/media-collection.test.ts`、`tests/e2e/library-pool.spec.ts` |
-| AC-POOL-8 | `tests/integration/media-collection.test.ts`（用 `collection_id` 非空的旧形状数据）、`tests/integration/migration-pool.test.ts` |
+| AC-POOL-8 | `tests/integration/media-collection.test.ts`（删夹后照片行数不变、仍在总库）、`tests/integration/migration-pool.test.ts` |
+
+`MKACG-981` 删掉 `media_asset` 的两个回滚兼容列（`collection_id`、`sort_order`），
+验收编号 `AC-DROP-1` ~ `AC-DROP-5` 定义在那条 issue 的描述里。自动化用例是
+`tests/integration/migration-drop-legacy-columns.test.ts`：重放旧迁移、灌旧形状数据、
+只执行删列迁移，断言行数不变、只剩 11 列、四角框选的 5 列内容原样保留。
 
 ## 验证方式
 

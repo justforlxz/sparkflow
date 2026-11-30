@@ -11,25 +11,23 @@
 //
 // 没有 `extract_target`：类别（material / border / other）取代了单值提取目标（ADR 0010、MKACG-938）。
 //
-// 本文件里的 `MediaAsset.collectionId` 与 `MediaAsset.sortOrder` 是**兼容列**：它们只为了让上一版
-// 镜像在回滚后还能读到数据而存在，新代码不再写也不再读。删除它们的时间点在 MKACG-981
-// （AGENTS.md 硬性规则 3「删列/改名拆两个版本」、docs/development.md「迁移必须向前兼容」）。
+// `MediaAsset` 上原有的 `collectionId` / `sortOrder` 两列已删除（MKACG-981，AGENTS.md 硬性规则 3
+// 「删列/改名拆两个版本」的第二版）：上一版 `MKACG-973` 只建 `collection_asset` 并搬数据，把这两列
+// 留成回滚兼容列；目标环境已按「换镜像重启」部署过那一版，本版把它们与索引、外键一并删掉
+// （`prisma/migrations/20261130000000_drop_media_asset_legacy_columns`）。
 model MediaCollection {
-  id          String   @id @default(uuid())
-  name        String
-  platform    String?
-  sourceUrl   String?  @map("source_url")
-  sourceTitle String?  @map("source_title")
-  sourceBody  String?  @map("source_body")
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
-  // 兼容反向关系：上一版镜像靠它读「这个夹有哪些照片」。新代码一律走 `collectionAssets`，
-  // 不查这个字段（留着只是因为删列要等 MKACG-981）。
-  assets           MediaAsset[]
+  id               String            @id @default(uuid())
+  name             String
+  platform         String?
+  sourceUrl        String?           @map("source_url")
+  sourceTitle      String?           @map("source_title")
+  sourceBody       String?           @map("source_body")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
   collectionAssets CollectionAsset[]
   // 以下两组反向关系由 extraction.prisma 声明，删除资源夹时级联。
-  extractionRuns ExtractionRun[]
-  libraryAssets  LibraryAsset[]
+  extractionRuns   ExtractionRun[]
+  libraryAssets    LibraryAsset[]
 
   @@map("media_collection")
 }
@@ -40,10 +38,8 @@ model MediaCollection {
 // （相册语义）。`storageKey` 与记录解耦：从夹里移除只删关联行，磁盘文件保留（PRD 01 MUST 4）；
 // 只有从总资源库显式删除才删文件。
 //
-// `collectionId` 与 `sortOrder` 是兼容列（见文件顶部说明）：
-// - `collectionId` 可空，新代码写入时为 NULL；迁移来的历史行保留旧值，删除资源夹时被置为 NULL
-//   （`onDelete: SetNull`，AC-POOL-8）。**不能**用 `Cascade`：那会在删夹时把迁移来的照片整批删掉。
-// - `sortOrder` 只有上一版镜像会读，新代码的排序在 `CollectionAsset.sortOrder` 上。
+// `collectionId` / `sortOrder` 已删除（MKACG-981，见文件顶部说明）；照片在资源夹里的顺序只记在
+// `CollectionAsset.sortOrder` 上。
 //
 // 从原图派生的素材（library_asset）不在此声明反向关系：素材只记 `source_asset_id` 字符串，
 // 原图被解除关联后素材要留在库里（docs/prd/12 MUST 4）。
@@ -60,8 +56,6 @@ model MediaCollection {
 // 四列都可空、都不回填：老照片本来就没有框选，行为与之前完全一致（AC-QUAD-7）。
 model MediaAsset {
   id             String            @id @default(uuid())
-  collectionId   String?           @map("collection_id")
-  sortOrder      Int               @default(0) @map("sort_order")
   storageKey     String            @map("storage_key")
   fileName       String            @map("file_name")
   mimeType       String            @map("mime_type")
@@ -72,10 +66,8 @@ model MediaAsset {
   quadRealHeight Int?              @map("quad_real_height")
   rectifiedKey   String?           @map("rectified_key")
   createdAt      DateTime          @default(now()) @map("created_at")
-  collection     MediaCollection?  @relation(fields: [collectionId], references: [id], onDelete: SetNull)
   collections    CollectionAsset[]
 
-  @@index([collectionId, sortOrder])
   @@map("media_asset")
 }
 

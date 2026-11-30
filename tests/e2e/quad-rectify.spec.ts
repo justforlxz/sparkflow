@@ -185,27 +185,27 @@ test("AC-QUAD-9 AC-QUAD-10 图案四角 + 形象设计：产物字节等于矫�
 
   const first = await extractAndWait(request, collection, { categories: ["graphic"] });
   expect(first.status).toBe("succeeded");
+  const firstRunItems = (await listLibrary(request, collection.id)).groups.flatMap(
+    (group) => group.items,
+  );
+  expect(firstRunItems).toHaveLength(1);
+  const firstBytes = Buffer.from(await (await request.get(firstRunItems[0]!.url)).body());
+
   const second = await extractAndWait(request, collection, { categories: ["graphic"] });
   expect(second.status).toBe("succeeded");
 
   const library = await listLibrary(request, collection.id);
   const items = library.groups.flatMap((group) => group.items);
-  expect(items).toHaveLength(2);
-  expect(items.every((item) => item.category === "graphic")).toBe(true);
+  // MKACG-1007 AC-UX-3：同一（原图 × 类别）只保留最新一条，重跑不叠加。
+  expect(items).toHaveLength(1);
+  expect(items[0]!.category).toBe("graphic");
 
-  const produced: Buffer[] = [];
-  for (const item of items) {
-    const response = await request.get(item.url);
-    expect(response.status()).toBe(200);
-    produced.push(Buffer.from(await response.body()));
-  }
+  const produced = Buffer.from(await (await request.get(items[0]!.url)).body());
 
   // MUST：产物就是单应矫正的原像素，不是模型重画。
-  for (const bytes of produced) {
-    expect(bytes.equals(rectifiedBytes), "产物字节应等于矫正图").toBe(true);
-  }
+  expect(produced.equals(rectifiedBytes), "产物字节应等于矫正图").toBe(true);
   // AC-QUAD-10：同一张图连跑两次，字节完全一致（证明没有模型参与）。
-  expect(produced[0]?.equals(produced[1] as Buffer)).toBe(true);
+  expect(produced.equals(firstBytes), "两次运行的产物字节应完全一致").toBe(true);
 
   // 界面必须把来源说清楚（AC-QUAD-9 的界面部分）。
   await loginInBrowser(page);

@@ -325,6 +325,7 @@ describe("AC-UX-3 同一（原图 × 类别）只保留最新产物", () => {
                 sortOrder: image.sortOrder,
                 watermarkRemoved: image.watermarkRemoved,
                 watermarkNote: image.watermarkNote,
+                source: image.source,
               };
             }),
           discard: async (storageKeys) => {
@@ -343,6 +344,7 @@ describe("AC-UX-3 同一（原图 × 类别）只保留最新产物", () => {
                   sortOrder: 1,
                   watermarkRemoved: true,
                   watermarkNote: null,
+                  source: "model",
                 },
               ],
               failures: [],
@@ -357,11 +359,13 @@ describe("AC-UX-3 同一（原图 × 类别）只保留最新产物", () => {
           sourceBody: null,
           assets: assetIds.map((assetId, index) => ({
             id: assetId,
+            rectifiedKind: null,
             fileName: `asset-${index}.png`,
             mimeType: "image/png",
           })),
         }),
         loadSourceImage: async () => ({ bytes: Buffer.from("src"), mimeType: "image/png" }),
+        loadRectifiedImage: async () => null,
         loadAgent: async () => AGENT,
       });
 

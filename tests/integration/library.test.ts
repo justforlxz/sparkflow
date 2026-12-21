@@ -168,7 +168,6 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
                 sortOrder: assetIndex + 1,
                 watermarkRemoved: true,
                 watermarkNote: null,
-                source: "model",
               });
             }
             call += 1;
@@ -193,7 +192,6 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
             sortOrder: image.sortOrder,
             watermarkRemoved: image.watermarkRemoved,
             watermarkNote: image.watermarkNote,
-            source: image.source,
           })),
         discard: async () => {},
       },
@@ -207,11 +205,9 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
           id: assetId,
           fileName: `asset-${index}.png`,
           mimeType: "image/png",
-          rectifiedKind: null,
         })),
       }),
       loadSourceImage: async () => ({ bytes: Buffer.from("src"), mimeType: "image/png" }),
-      loadRectifiedImage: async () => null,
       loadAgent: async () => AGENT,
     });
 
@@ -264,7 +260,6 @@ describe("AC-WM-3 素材记录带上「是否去水印」与原因", () => {
         sortOrder: 1,
         watermarkRemoved: false,
         watermarkNote: note,
-        source: "model",
       },
     ]);
 
@@ -325,7 +320,6 @@ describe("AC-UX-3 同一（原图 × 类别）只保留最新产物", () => {
                 sortOrder: image.sortOrder,
                 watermarkRemoved: image.watermarkRemoved,
                 watermarkNote: image.watermarkNote,
-                source: image.source,
               };
             }),
           discard: async (storageKeys) => {
@@ -344,7 +338,6 @@ describe("AC-UX-3 同一（原图 × 类别）只保留最新产物", () => {
                   sortOrder: 1,
                   watermarkRemoved: true,
                   watermarkNote: null,
-                  source: "model",
                 },
               ],
               failures: [],
@@ -359,13 +352,11 @@ describe("AC-UX-3 同一（原图 × 类别）只保留最新产物", () => {
           sourceBody: null,
           assets: assetIds.map((assetId, index) => ({
             id: assetId,
-            rectifiedKind: null,
             fileName: `asset-${index}.png`,
             mimeType: "image/png",
           })),
         }),
         loadSourceImage: async () => ({ bytes: Buffer.from("src"), mimeType: "image/png" }),
-        loadRectifiedImage: async () => null,
         loadAgent: async () => AGENT,
       });
 

@@ -7,9 +7,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { getDb } from "@/lib/db";
 import type { ExtractionStore, SavedAssets } from "./store";
 import {
-  LIBRARY_ASSET_SOURCES,
   type ExtractionStatus,
-  type LibraryAssetSource,
 } from "./constants";
 import type {
   ExtractionErrorRecord,
@@ -87,24 +85,8 @@ const LIBRARY_SELECT = {
   sortOrder: true,
   watermarkRemoved: true,
   watermarkNote: true,
-  source: true,
   createdAt: true,
 } as const;
-
-/** 库里的 `source` 是 TEXT：认不出的值按 `model` 处理 —— 那是老数据的真实来源。 */
-function toLibraryAssetSource(value: string): LibraryAssetSource {
-  return (LIBRARY_ASSET_SOURCES as readonly string[]).includes(value)
-    ? (value as LibraryAssetSource)
-    : "model";
-}
-
-interface RawLibraryRow extends Omit<LibraryAssetRecord, "source"> {
-  source: string;
-}
-
-function toLibraryAssetRecord(row: RawLibraryRow): LibraryAssetRecord {
-  return { ...row, source: toLibraryAssetSource(row.source) };
-}
 
 const ITEM_SELECT = {
   id: true,
@@ -309,13 +291,12 @@ export async function saveAssets(
         sortOrder: asset.sortOrder,
         watermarkRemoved: asset.watermarkRemoved,
         watermarkNote: asset.watermarkNote,
-        source: asset.source,
       })),
       select: LIBRARY_SELECT,
     });
 
     return {
-      assets: (rows as RawLibraryRow[]).map(toLibraryAssetRecord),
+      assets: rows,
       replacedStorageKeys: replaced.map((row) => row.storageKey),
     };
   });
@@ -363,12 +344,12 @@ export async function listLibraryByCollection(collectionId: string): Promise<Lib
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     select: LIBRARY_SELECT,
   });
-  return (rows as RawLibraryRow[]).map(toLibraryAssetRecord);
+  return rows;
 }
 
 export async function findLibraryAsset(assetId: string): Promise<LibraryAssetRecord | null> {
   const row = await getDb().libraryAsset.findUnique({ where: { id: assetId }, select: LIBRARY_SELECT });
-  return row ? toLibraryAssetRecord(row as RawLibraryRow) : null;
+  return row;
 }
 
 /** 删除一张素材；返回被删的 storage_key 与运行 id，供调用方清理磁盘。 */

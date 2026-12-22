@@ -7,7 +7,7 @@
 >
 > **两版发布已完成**（`AGENTS.md` 硬性规则 3「删列/改名拆两个版本」）：第一版只建关联表并搬数据，
 > 把 `media_asset.collection_id` 与 `sort_order` 留成回滚兼容列；第二版 `MKACG-981` 已把这两列连同
-> 索引与外键删除。`media_asset` 现在只剩照片本身的字段（含四角框选的 5 列），
+> 索引与外键删除。`media_asset` 现在只剩照片本身的字段，
 > 照片与资源夹的关系只在 `collection_asset` 上。
 
 ## 目标
@@ -128,7 +128,7 @@
 `MKACG-981` 删掉 `media_asset` 的两个回滚兼容列（`collection_id`、`sort_order`），
 验收编号 `AC-DROP-1` ~ `AC-DROP-5` 定义在那条 issue 的描述里。自动化用例是
 `tests/integration/migration-drop-legacy-columns.test.ts`：重放旧迁移、灌旧形状数据、
-只执行删列迁移，断言行数不变、只剩 11 列、四角框选的 5 列内容原样保留。
+只执行删列迁移，断言行数不变、只剩 11 列、其余列的内容原样保留。
 
 ## 验证方式
 

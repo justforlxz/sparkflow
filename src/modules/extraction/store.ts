@@ -12,6 +12,7 @@ import type {
   ExtractionItemInput,
   ExtractionProgress,
   ExtractionRunRecord,
+  FlatImage,
   LibraryAssetInput,
   LibraryAssetRecord,
 } from "./types";
@@ -42,6 +43,11 @@ export interface ExtractionStore {
     progress: ExtractionProgress,
     currentCategory: string | null,
   ): Promise<number>;
+  /**
+   * 记下融合产出的平面图的 `storage_key`；只更新仍处于 running 的运行，返回受影响行数。
+   * 平面图先落盘再写这一列：没有它，第二段无从谈起（ADR 0014 第 2 节）。
+   */
+  updateRunFlatImage(runId: string, flatImageKey: string): Promise<number>;
   /** 写终态：`succeeded` / `partial` / `failed` / `empty`，同时清空进度。 */
   finishRun(
     runId: string,
@@ -67,6 +73,11 @@ export interface ExtractionStore {
 export interface LibraryWriter {
   /** 把图片写进 `<UPLOAD_DIR>/library-assets/<runId>/`，返回落库需要的 storage_key。 */
   write(runId: string, images: readonly ExtractedImage[]): Promise<LibraryAssetInput[]>;
+  /**
+   * 把融合第一段产出的平面图写进同一个运行目录，返回要记到
+   * `extraction_run.flat_image_key` 上的 `storage_key`。它不进素材库（不是任何类别的产物）。
+   */
+  writeFlat(runId: string, image: FlatImage): Promise<string>;
   /**
    * 删掉已经不在库里的旧产物文件。按端口约定**不抛错**：删文件是尽力而为，
    * 失败只记日志，不能让一条已经成功入库的运行被记成失败。

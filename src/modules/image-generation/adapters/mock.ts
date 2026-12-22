@@ -12,6 +12,7 @@
  */
 import sharp from "sharp";
 import { StageError } from "@/lib/job-failure";
+import { FUSION_REDRAW_MARK } from "../fusion";
 import { MOCK_SCRIPT_HINTS, hasMockHint, mockDelayMs, mockFailImageAt } from "../mock-script";
 import type { GeneratedImage } from "./types";
 import { IMAGE_ERROR_CODES, type GenerateImageInput, type ImageGenerator } from "./types";
@@ -60,7 +61,8 @@ export class MockImageGenerator implements ImageGenerator {
   private calls = 0;
 
   async generate(input: GenerateImageInput): Promise<GeneratedImage[]> {
-    this.calls += 1;
+    // 融合那一步不占类别序号：`mock:fail-image-at-<n>` 指的是「第 n 张原图的产物」（MKACG-1051）。
+    if (!input.prompt.includes(FUSION_REDRAW_MARK)) this.calls += 1;
 
     if (input.prompt.includes(MOCK_SCRIPT_HINTS.failImage)) {
       throw new StageError(IMAGE_ERROR_CODES.rejected, "mock：生图阶段按脚本失败");

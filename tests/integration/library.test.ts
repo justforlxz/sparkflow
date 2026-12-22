@@ -184,7 +184,13 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
             message: "上游不接受这个模型",
           },
         ];
-        return { images, failures, skipped: [] };
+        // 融合必产出平面图（ADR 0014 第 2 节）：这一条用例只关心派生阶段的 partial。
+        return {
+          images,
+          failures,
+          skipped: [],
+          flatImage: { bytes: Buffer.from("flat"), mimeType: "image/png", width: 20, height: 20 },
+        };
       },
     };
 
@@ -205,6 +211,8 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
             seamScore: image.seamScore ?? null,
             seamPass: image.seamPass ?? null,
           })),
+        writeFlat: async (_runId, flat) =>
+          `library-assets/test/${randomUUID()}-flat.${flat.mimeType.split("/")[1]}`,
         discard: async () => {},
       },
       handler,

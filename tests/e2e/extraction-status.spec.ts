@@ -104,11 +104,15 @@ test("ADR 0014 第 3 节 两次提取各留一份记录：卡片与产物都保�
   expect((await request.get(`/api/files/library/${firstAssetId}`)).status()).toBe(200);
   expect((await request.get(`/api/files/library/${secondAssetId}`)).status()).toBe(200);
 
-  // 两次运行的目录里各有一份产物文件。
+  // 两次运行的目录里各有：1 张融合平面图（`flat.<ext>`）+ 该类别 1 张产物（ADR 0014 第 2 节）。
   const filesIn = async (runId: string) =>
-    (await readdir(path.join(libraryStorageRoot(), runId)).catch(() => [])).length;
-  expect(await filesIn(firstRun.id), "第一次运行的产物文件还在").toBe(1);
-  expect(await filesIn(secondRun.id), "第二次运行的产物文件也在").toBe(1);
+    await readdir(path.join(libraryStorageRoot(), runId)).catch(() => [] as string[]);
+  const firstFiles = await filesIn(firstRun.id);
+  expect(firstFiles.filter((name) => name.startsWith("flat.")), "第一次运行留下融合平面图").toHaveLength(1);
+  expect(firstFiles, "第一次运行的文件：1 张平面图 + 1 张产物").toHaveLength(2);
+  const secondFiles = await filesIn(secondRun.id);
+  expect(secondFiles.filter((name) => name.startsWith("flat.")), "第二次运行留下融合平面图").toHaveLength(1);
+  expect(secondFiles, "第二次运行的文件：1 张平面图 + 1 张产物").toHaveLength(2);
 
   // 界面：两次运行两张卡，每张 1/2，页头是「部分完成」。
   await loginInBrowser(page);

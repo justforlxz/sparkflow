@@ -12,7 +12,10 @@ import { assertStorageSegment, resolveStoragePath } from "@/lib/storage";
 import { readImageDimensions } from "@/modules/image-generation/compress";
 import { LIBRARY_STORAGE_PREFIX } from "./constants";
 import type { LibraryWriter } from "./store";
-import type { ExtractedImage, LibraryAssetInput } from "./types";
+import type { ExtractedImage, FlatImage, LibraryAssetInput } from "./types";
+
+/** 平面图在运行目录里的固定文件名（一段运行只有一张平面图）。 */
+const FLAT_IMAGE_FILE_ID = "flat";
 
 const EXTENSIONS: Record<string, string> = {
   "image/png": "png",
@@ -83,9 +86,23 @@ export async function discardLibraryFiles(storageKeys: readonly string[]): Promi
   for (const storageKey of storageKeys) await removeLibraryFile(storageKey);
 }
 
+/**
+ * 融合产出的平面图落盘：`<UPLOAD_DIR>/library-assets/<runId>/flat.<ext>`。
+ * 与素材同一个运行目录，但**不是**素材：它没有类别，也不写 `library_asset`
+ * （ADR 0014 第 2 节：平面图挂在 `extraction_run.flat_image_key` 上）。
+ */
+export async function writeFlatImage(runId: string, image: FlatImage): Promise<string> {
+  const storageKey = buildLibraryStorageKey(runId, image.mimeType, FLAT_IMAGE_FILE_ID);
+  const target = resolveStoragePath(storageKey);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, image.bytes);
+  return storageKey;
+}
+
 export const libraryAssetWriter: LibraryWriter = {
   write: writeLibraryImages,
   discard: discardLibraryFiles,
+  writeFlat: writeFlatImage,
 };
 
 /** 鉴权读取素材图片；文件缺失按 404 处理（与资源夹原图同一约定）。 */

@@ -4,7 +4,9 @@
  * 边界（docs/prd/12 MUST 2、ADR 0014 第 2 节）：
  * 1. 一项失败不影响其它项：成功项照常入库，整体记 `partial` 并带上逐项原因；
  * 2. 全部项都失败才记 `failed`，且不写任何素材；
- * 3. 落盘或写库失败按失败处理，不得把没写进去的产出说成成功。
+ * 3. 落盘或写库失败按失败处理，不得把没写进去的产出说成成功；
+ * 4. 融合的平面图先落盘并记到运行上（`flat_image_key`），落不下去就整次失败 ——
+ *    没有平面图，第二段无从谈起（ADR 0014 第 2 节、AC-14-3.3）。
  *
  * 这里只推进「一条运行」，轮询与进程生命周期在 `src/worker.ts`。
  */
@@ -241,6 +243,23 @@ export function createExtractionRunner(options: ExtractionRunnerOptions): Extrac
           : failureFrom(error, now(), EXTRACTION_ERROR_CODES.jobFailed);
       logger.warn("提取运行执行失败", { runId: run.id, code: record.code, message: record.message });
       return finish(run, "failed", record);
+    }
+
+    // 第一段的平面图先落盘并记到运行上（ADR 0014 第 2 节）：没有它，这次运行等于白跑。
+    // 落盘或写库失败按失败处理 —— 素材还在内存里没入库，不能把没有平面图的运行说成成功。
+    try {
+      const flatImageKey = await files.writeFlat(run.id, outcome.flatImage);
+      const written = await store.updateRunFlatImage(run.id, flatImageKey);
+      if (written === 0) {
+        logger.warn("平面图没有记到运行上：该运行已不存在或已不是 running", { runId: run.id });
+      }
+    } catch (error) {
+      const record = failureFrom(error, now(), EXTRACTION_ERROR_CODES.jobFailed);
+      logger.error("融合产出的平面图落盘失败", { runId: run.id, error });
+      return finish(run, "failed", {
+        ...record,
+        message: `平面图没有落盘：${record.message}`,
+      });
     }
 
     const images = outcome.images;

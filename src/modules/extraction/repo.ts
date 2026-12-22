@@ -204,6 +204,18 @@ export async function updateRunProgress(
   return count;
 }
 
+/**
+ * 记下融合产出的平面图的 `storage_key`（ADR 0014 第 2 节）：只写 running 的行，
+ * 终态之后才到的写入不该复活它。返回受影响行数，0 表示这一行已不存在或已被改判。
+ */
+export async function updateRunFlatImage(runId: string, flatImageKey: string): Promise<number> {
+  const { count } = await getDb().extractionRun.updateMany({
+    where: { id: runId, status: "running" },
+    data: { flatImageKey },
+  });
+  return count;
+}
+
 /** 写终态并清空进度；只认 running，返回受影响行数。 */
 export async function finishRun(
   runId: string,
@@ -395,6 +407,7 @@ export async function countCollectionsWithoutLibrary(): Promise<number> {
 export const extractionStore: ExtractionStore = {
   claimNextRun,
   updateRunProgress,
+  updateRunFlatImage,
   finishRun,
   failRunningRuns,
   saveAssets,

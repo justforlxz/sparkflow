@@ -63,6 +63,10 @@ interface Harness {
   finished: Array<{ status: string; error: unknown }>;
   /** 每次 `files.discard` 收到的 storage_key（被新产物顶掉的旧产物）。 */
   discarded: string[][];
+  /** 每次 `store.updateRunFlatImage` 收到的平面图 storage_key。 */
+  flatKeys: string[];
+  /** 每次 `files.writeFlat` 收到的平面图字节类型。 */
+  writtenFlatMime: string[];
 }
 
 /** 内存 store：只记状态变化，不碰数据库。 */
@@ -74,12 +78,18 @@ function harness(
   const items: ExtractionItemInput[][] = [];
   const finished: Array<{ status: string; error: unknown }> = [];
   const discarded: string[][] = [];
+  const flatKeys: string[] = [];
+  const writtenFlatMime: string[] = [];
   const replacedStorageKeys = options.replacedStorageKeys ?? [];
   const store: ExtractionStore = {
     claimNextRun: vi.fn(async () =>
       claimed ? ({ ...claimed, status: "running" } satisfies ExtractionRunRecord) : null,
     ),
     updateRunProgress: vi.fn(async () => 1),
+    updateRunFlatImage: vi.fn(async (_id: string, flatImageKey: string) => {
+      flatKeys.push(flatImageKey);
+      return 1;
+    }),
     finishRun: vi.fn(async (_id, status, error) => {
       finished.push({ status, error });
       return 1;
@@ -133,8 +143,12 @@ function harness(
     discard: vi.fn(async (storageKeys: readonly string[]) => {
       discarded.push([...storageKeys]);
     }),
+    writeFlat: vi.fn(async (_runId: string, flat) => {
+      writtenFlatMime.push(flat.mimeType);
+      return "library-assets/run-1/flat.png";
+    }),
   };
-  return { store, files, saved, items, finished, discarded };
+  return { store, files, saved, items, finished, discarded, flatKeys, writtenFlatMime };
 }
 
 function image(category: string, sortOrder: number): ExtractedImage {
@@ -147,6 +161,16 @@ function image(category: string, sortOrder: number): ExtractedImage {
     watermarkNote: null,
     seamScore: 1.5,
     seamPass: true,
+  };
+}
+
+/** 融合产出的平面图：不是素材，没有类别与四方连续判定。 */
+function flat() {
+  return {
+    bytes: Buffer.from("flat"),
+    mimeType: "image/png",
+    width: 1536,
+    height: 1024,
   };
 }
 
@@ -179,6 +203,7 @@ describe("提取运行执行器", () => {
           images: [image("pattern", 1), image("texture", 2)],
           failures: [],
           skipped: [],
+          flatImage: flat(),
         };
       },
     });
@@ -200,6 +225,64 @@ describe("提取运行执行器", () => {
     expect(parts.items[0]?.[0]).toMatchObject({ seamScore: 1.5, seamPass: true });
   });
 
+  it("AC-14-3.3 融合的平面图先落盘，再把 storage_key 记到运行上", async () => {
+    const parts = harness(run());
+    const runner = makeRunner(parts, {
+      run: async () => ({
+        images: [image("pattern", 1)],
+        failures: [],
+        skipped: [],
+        flatImage: flat(),
+      }),
+    });
+
+    await runner.runOnce();
+    // 平面图与素材走同一个文件端口，只是不进素材库。
+    expect(parts.writtenFlatMime).toEqual(["image/png"]);
+    expect(parts.flatKeys).toEqual(["library-assets/run-1/flat.png"]);
+    expect(parts.finished).toEqual([{ status: "succeeded", error: null }]);
+  });
+
+  it("平面图落盘失败：运行记 failed，不写任何素材（没有平面图就没有第二段）", async () => {
+    const parts = harness(run());
+    vi.mocked(parts.files.writeFlat).mockRejectedValue(new Error("磁盘满了"));
+    const runner = makeRunner(parts, {
+      run: async () => ({
+        images: [image("pattern", 1)],
+        failures: [],
+        skipped: [],
+        flatImage: flat(),
+      }),
+    });
+
+    expect(await runner.runOnce()).toEqual({ ran: true, runId: "run-1", status: "failed" });
+    expect(parts.saved).toHaveLength(0);
+    expect(parts.flatKeys).toEqual([]);
+    const error = parts.finished[0]?.error as { code: string; message: string };
+    expect(error.code).toBe(EXTRACTION_ERROR_CODES.jobFailed);
+    expect(error.message).toContain("平面图没有落盘");
+  });
+
+  it("AC-14-4.1 AC-14-4.2 融合失败：运行记 failed + FUSION_FAILED，不写素材也不记平面图", async () => {
+    const parts = harness(run());
+    const runner = makeRunner(parts, {
+      run: async () => {
+        const { StageError } = await import("@/lib/job-failure");
+        throw new StageError(EXTRACTION_ERROR_CODES.fusionFailed, "融合读图失败：图片理解网关返回 500");
+      },
+    });
+
+    expect(await runner.runOnce()).toEqual({ ran: true, runId: "run-1", status: "failed" });
+    const error = parts.finished[0]?.error as { code: string; message: string };
+    expect(error.code).toBe(EXTRACTION_ERROR_CODES.fusionFailed);
+    expect(error.message).toContain("融合读图失败");
+    // 关键断言：没有素材入库、没有平面图、没有条目 —— 失败不留半成品。
+    expect(parts.saved).toHaveLength(0);
+    expect(parts.items).toHaveLength(0);
+    expect(parts.flatKeys).toEqual([]);
+    expect(parts.writtenFlatMime).toEqual([]);
+  });
+
   it("一项失败：其余照常入库，运行记 partial 并逐项点名失败原因（AC-LIB-2）", async () => {
     const parts = harness(run());
     const runner = makeRunner(parts, {
@@ -213,6 +296,7 @@ describe("提取运行执行器", () => {
           },
         ],
         skipped: [],
+        flatImage: flat(),
       }),
     });
 
@@ -241,6 +325,7 @@ describe("提取运行执行器", () => {
           { category: "texture", code: "UPSTREAM_AUTH", message: "密钥不可用" },
         ],
         skipped: [],
+        flatImage: flat(),
       }),
     });
 
@@ -262,6 +347,7 @@ describe("提取运行执行器", () => {
           { category: "pattern", reason: "不存在：画面里没有图案" },
           { category: "texture", reason: "不存在：画面里没有可平铺纹理" },
         ],
+        flatImage: flat(),
       }),
     });
 
@@ -328,6 +414,7 @@ describe("提取运行执行器", () => {
         images: [image("pattern", 1)],
         failures: [{ category: "texture", code: "X", message: "y" }],
         skipped: [],
+        flatImage: flat(),
       }),
     });
 
@@ -341,7 +428,12 @@ describe("提取运行执行器", () => {
       replacedStorageKeys: ["library-assets/old-run/0.png", "library-assets/old-run/1.png"],
     });
     const runner = makeRunner(parts, {
-      run: async () => ({ images: [image("pattern", 1)], failures: [], skipped: [] }),
+      run: async () => ({
+        images: [image("pattern", 1)],
+        failures: [],
+        skipped: [],
+        flatImage: flat(),
+      }),
     });
 
     expect(await runner.runOnce()).toEqual({ ran: true, runId: "run-1", status: "succeeded" });
@@ -353,7 +445,12 @@ describe("提取运行执行器", () => {
   it("没有旧产物被顶掉时不删任何文件", async () => {
     const parts = harness(run());
     const runner = makeRunner(parts, {
-      run: async () => ({ images: [image("pattern", 1)], failures: [], skipped: [] }),
+      run: async () => ({
+        images: [image("pattern", 1)],
+        failures: [],
+        skipped: [],
+        flatImage: flat(),
+      }),
     });
 
     await runner.runOnce();
@@ -364,7 +461,12 @@ describe("提取运行执行器", () => {
     const parts = harness(run());
     vi.mocked(parts.store.saveAssets).mockRejectedValue(new Error("数据库断了"));
     const runner = makeRunner(parts, {
-      run: async () => ({ images: [image("pattern", 1)], failures: [], skipped: [] }),
+      run: async () => ({
+        images: [image("pattern", 1)],
+        failures: [],
+        skipped: [],
+        flatImage: flat(),
+      }),
     });
 
     expect(await runner.runOnce()).toEqual({ ran: true, runId: "run-1", status: "failed" });

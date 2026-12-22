@@ -57,6 +57,11 @@ export const EXTRACTION_ERROR_CODES = {
   partial: "EXTRACTION_PARTIAL",
   /** 视觉判定失败（没有理解网关、上游报错、回复里没有「存在 / 不存在」的结论）。 */
   visionFailed: "EXTRACTION_VISION_FAILED",
+  /**
+   * 融合失败（ADR 0014 第 2 节、AC-14-4）：读图写描述与按描述重绘任一步抛错，
+   * 整次运行以这个码失败，不进入派生，也不留任何素材与平面图。
+   */
+  fusionFailed: "FUSION_FAILED",
 } as const;
 
 /** 请求参数的业务子码（写进 `AppError.details.code`，接口层据此给出可判定的错误）。 */

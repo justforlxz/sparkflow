@@ -17,8 +17,9 @@
  *    AC-REST-3）：那一步会无条件裁掉底部 10% 再用采样色补回，属真实内容损失。
  *    `watermark.ts` 与它的安全检测保留为兜底，只在单测显式注入时才执行。
  *
- * 融合（把多张原图合成一张平面图）由 MKACG-1051 实现；本文件当前用**本次运行的第一张原图**
- * 作为重绘参考。
+ * 第一段（融合）在本文件开头跑：先把这次选中的 2 到 5 张原图读图写成一段描述、再按描述重绘成
+ * 一张平面图（`fusion.ts`）；失败即整次运行失败，不进入下面的逐类派生（AC-14-4）。派生阶段的重绘
+ * 参考目前仍是第一张原图 —— 换成平面图属 MKACG-1052 的派生链路。
  */
 import { logger } from "@/lib/logger";
 import { StageError } from "@/lib/job-failure";
@@ -26,6 +27,7 @@ import type { VisionAnalyzer } from "@/modules/gateway/vision";
 import type { ImageGenerator } from "./adapters/types";
 import { compressForReferenceImage, readImageDimensions } from "./compress";
 import { describeStageFailure } from "./failure";
+import { buildContactSheet, fuseSources, type FusionInput } from "./fusion";
 import { buildMaterialPrompt, parseMaterialDescription } from "./material";
 import { buildImagePrompt } from "./prompt";
 import { resolveImageGenerator, resolveVisionAnalyzer } from "./service";
@@ -40,6 +42,7 @@ import type {
   ExtractionHandler,
   ExtractionOutcome,
   ExtractionSkip,
+  FlatImage,
   SourceAssetRef,
 } from "@/modules/extraction/types";
 
@@ -53,6 +56,8 @@ export interface ExtractionHandlerDeps {
   vision?: VisionAnalyzer | null;
   /** 单测注入：跳过 sharp，直接把原图字节当成 base64 用。 */
   compress?: (bytes: Buffer) => Promise<string>;
+  /** 单测注入：跳过 sharp，把选中的原图直接当成一张拼图交给融合。 */
+  montage?: (sources: readonly Buffer[]) => Promise<Buffer>;
   /**
    * 单测注入：产物去水印的后处理。**默认不注入** —— 新通道（REST + `watermark:false`）
    * 出图本身不带水印，裁切后处理默认不执行（MKACG-1008 AC-REST-3）。
@@ -217,6 +222,23 @@ async function prepareSource(
 }
 
 /**
+ * 跑第一段：融合（读图写描述 → 按描述重绘 → 平面图）。
+ *
+ * 被中止（超时、服务停止）时按超时收场，其余失败原样上抛 —— 码已经是 `FUSION_FAILED`，
+ * runner 会把它写进运行的失败记录，并且不写入任何素材（AC-14-4.1 ~ 4.3）。
+ */
+async function runFusion(context: ExtractionContext, input: FusionInput): Promise<FlatImage> {
+  try {
+    return await fuseSources(input);
+  } catch (error) {
+    if (context.signal.aborted) {
+      throw new StageError(EXTRACTION_ERROR_CODES.timeout, "提取已中止，停止继续调用");
+    }
+    throw error;
+  }
+}
+
+/**
  * 逐类提取：每个类别只带一个目标，处理完一项写一次进度，
  * 界面据此显示「正在提取 第 k/N 项」。
  */
@@ -243,8 +265,7 @@ export async function extractImages(
   // 裁切后处理默认关掉：REST + watermark:false 的产物本身没有水印（MKACG-1008 AC-REST-3）。
   const watermark = deps.watermark ?? null;
   const model = context.agent.modelId ?? null;
-  // 融合一项 + 派生各项（ADR 0014 第 2 节）：融合由 MKACG-1051 实现，
-  // 本文件只推进派生各项，`done` 从 0 起算。
+  // 融合一项 + 派生各项（ADR 0014 第 2 节）。
   const total = 1 + categories.length;
 
   const images: ExtractedImage[] = [];
@@ -252,14 +273,33 @@ export async function extractImages(
   const skipped: ExtractionSkip[] = [];
   let done = 0;
 
-  // 参考图只准备一次：融合还没实现，本次用第一张原图作为重绘参考（MKACG-1051 会换成平面图）。
-  const prepared = await prepareSource(
-    (await context.readSourceImage(assets[0].id)).bytes,
-    compress,
-    readSize,
-  );
+  // 融合要把这次选中的全部原图一起看：逐张读，不把整个资源夹的图片一次性载入内存。
+  const sourceBytes: Buffer[] = [];
+  for (const asset of assets) {
+    sourceBytes.push((await context.readSourceImage(asset.id)).bytes);
+  }
 
-  // 第一格已经开始：界面据此把这一格显示成「处理中」，同一次运行里其余格子显示「等待中」。
+  // 第一格是融合：此时还没有「正在处理的类别」，界面据此把这一格显示成融合的进度。
+  await context.reportProgress({ done, total }, null);
+
+  // 参考图与输出比例只准备一次（按第一张原图的长宽比推导）：融合的重绘与派生阶段共用这个尺寸；
+  // 派生阶段的重绘参考仍是第一张原图 —— 换成平面图属 MKACG-1052 的派生链路。
+  const prepared = await prepareSource(sourceBytes[0], compress, readSize);
+
+  // 第一段：读图写描述 → 按描述重绘 → 平面图。失败即整次运行失败，不进入派生（AC-14-4）。
+  const flatImage = await runFusion(context, {
+    sources: sourceBytes,
+    generator,
+    vision,
+    compress,
+    montage: deps.montage ?? buildContactSheet,
+    size: prepared.size,
+    model,
+    signal: context.signal,
+  });
+  done = 1;
+
+  // 融合做完，界面开始显示「正在处理的类别」，同一次运行里其余格子仍是「等待中」。
   await context.reportProgress({ done, total }, categories[0] ?? null);
 
   for (const [index, category] of categories.entries()) {
@@ -340,7 +380,7 @@ export async function extractImages(
     failed: failures.length,
   });
 
-  return { images, failures, skipped };
+  return { images, failures, skipped, flatImage };
 }
 
 /**

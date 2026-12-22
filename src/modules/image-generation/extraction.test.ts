@@ -11,6 +11,7 @@ import type { VisionAnalyzer } from "@/modules/gateway/vision";
 import { StageError } from "@/lib/job-failure";
 import type { GenerateImageInput, ImageGenerator } from "./adapters/types";
 import { extractImages } from "./extraction";
+import { FUSION_DESCRIBE_MARK, FUSION_REDRAW_MARK } from "./fusion";
 import { MATERIAL_PROMPT_MARK } from "./material";
 import { MOCK_SCRIPT_HINTS } from "./mock-script";
 
@@ -34,6 +35,9 @@ const ASSETS: SourceAssetRef[] = [
 
 const ORIGINAL_BYTES = Buffer.from("src");
 
+/** 假视觉在融合读图时给的描述：固定一句，供断言「重绘的提示词带着它」。 */
+const FUSION_DESCRIPTION = "方形桌垫，深灰底色，中央一只白色卡通猫";
+
 interface Counted extends ImageGenerator {
   calls: GenerateImageInput[];
 }
@@ -53,6 +57,18 @@ function countingGenerator(failAt?: number): Counted {
 }
 
 /**
+ * 融合的重绘调用与派生阶段的生图调用分开数：融合必占 1 次（AC-14-3.2），
+ * 派生的次数等于类别数（AC-14-5.3）。
+ */
+function fusionCalls(generator: Counted): GenerateImageInput[] {
+  return generator.calls.filter((call) => call.prompt.includes(FUSION_REDRAW_MARK));
+}
+
+function derivationCalls(generator: Counted): GenerateImageInput[] {
+  return generator.calls.filter((call) => !call.prompt.includes(FUSION_REDRAW_MARK));
+}
+
+/**
  * 假视觉判定：默认每个类别都「存在」；`absent` 里的类别 key 回「不存在」。
  * 记录每次判定的提示词，用来断言判定确实发生在图生图之前。
  *
@@ -63,6 +79,10 @@ interface CountedVision extends VisionAnalyzer {
   prompts: string[];
   /** 材质描述的提示词：与判定分开记，用来断言「先判定、再要材质描述」。 */
   materialPrompts: string[];
+  /** 融合读图的提示词（MKACG-1051）：与类别判定分开记。 */
+  fusionPrompts: string[];
+  /** 融合读图给出的描述：固定一句，供断言「重绘按描述来」。 */
+  fusionDescription: string;
 }
 
 function vision(
@@ -71,10 +91,18 @@ function vision(
 ): CountedVision {
   const prompts: string[] = [];
   const materialPrompts: string[] = [];
+  const fusionPrompts: string[] = [];
   return {
     prompts,
     materialPrompts,
+    fusionPrompts,
+    fusionDescription: FUSION_DESCRIPTION,
     async analyzeImage(input) {
+      // 融合第一段（MKACG-1051）：单独记，不占类别判定的序号。
+      if (input.prompt.includes(FUSION_DESCRIBE_MARK)) {
+        fusionPrompts.push(input.prompt);
+        return FUSION_DESCRIPTION;
+      }
       // 材质描述是另一类调用（MKACG-1000）：单独记，不占判定序号。
       if (input.prompt.includes(MATERIAL_PROMPT_MARK)) {
         materialPrompts.push(input.prompt);
@@ -123,6 +151,8 @@ function context(
 /** 单测注入：跳过 sharp，直接给出固定的原图尺寸（3:2）。 */
 const readSize = async () => ({ width: 900, height: 600 });
 const compress = async () => "data:image/jpeg;base64,AA==";
+/** 单测注入：跳过 sharp，把选中的原图直接当成一张拼图交给融合。 */
+const montage = async (_sources: readonly Buffer[]) => Buffer.from("sheet");
 
 /** 单测注入：默认「去水印成功且字节不变」，只给需要断言后处理三种结局的用例用。 */
 const watermark = async (bytes: Buffer) => ({
@@ -137,7 +167,7 @@ const watermark = async (bytes: Buffer) => ({
  * 裁切默认不执行（MKACG-1008 AC-REST-3）。
  */
 function deps(generator: ImageGenerator, absent: readonly string[] = []) {
-  return { generator, vision: vision(absent), compress, readSize };
+  return { generator, vision: vision(absent), compress, readSize, montage };
 }
 
 /** 提取粒度 = 运行 × 类别（ADR 0014 第 2 节、AC-14-5.3、AC-14-5.4）。 */
@@ -148,11 +178,14 @@ describe("提取处理器", () => {
 
     const outcome = await extractImages(context(["pattern", "texture"], progress), deps(generator));
 
-    expect(generator.calls).toHaveLength(2);
+    // 融合 1 次 + 每个类别 1 次（AC-14-3.2、AC-14-5.3）。
+    expect(fusionCalls(generator)).toHaveLength(1);
+    expect(derivationCalls(generator)).toHaveLength(2);
     expect(outcome.images).toHaveLength(2);
     expect(outcome.failures).toEqual([]);
     expect(outcome.skipped).toEqual([]);
-    expect(progress.at(-1)).toEqual({ done: 2, total: 3 });
+    // 融合 1 项 + 2 个类别：进度走到 3/3。
+    expect(progress.at(-1)).toEqual({ done: 3, total: 3 });
     expect(outcome.images.map((image) => image.category).sort()).toEqual(["pattern", "texture"]);
   });
 
@@ -166,47 +199,49 @@ describe("提取处理器", () => {
       deps(generator),
     );
 
-    // 先指向第一类，每做完一类指向下一类；最后一类做完仍指向它，
-    // 运行进终态时才清空（运行期间始终恰好一格「处理中」）。
-    expect(currentCategories).toEqual(["pattern", "texture", "texture"]);
+    // 第 1 格是融合（此时没有「正在处理的类别」），之后先指向第一类、每做完一类指向下一类；
+    // 最后一类做完仍指向它，运行进终态时才清空（运行期间始终恰好一格「处理中」）。
+    expect(currentCategories).toEqual([null, "pattern", "texture", "texture"]);
   });
 
   it("单项失败不中断其他项：其余照常交出，失败项带可读原因（AC-LIB-2）", async () => {
-    const generator = countingGenerator(2);
+    const generator = countingGenerator(3);
     const progress: ExtractionProgress[] = [];
 
     const outcome = await extractImages(context(["pattern", "texture"], progress), deps(generator));
 
-    // 第 2 次调用抛错：2 次调用都发生了，但只有 1 条产出。
-    expect(generator.calls).toHaveLength(2);
+    // 第 1 次是融合，第 3 次是第 2 个类别（texture）：3 次调用都发生了，但只留下 1 条产出。
+    expect(generator.calls).toHaveLength(3);
     expect(outcome.images).toHaveLength(1);
     expect(outcome.failures).toHaveLength(1);
     expect(outcome.failures[0]).toMatchObject({
       category: "texture",
       code: "UPSTREAM_REJECTED",
     });
-    expect(progress.at(-1)).toEqual({ done: 2, total: 3 });
+    // 融合 1 项 + 2 个类别：失败项也算处理完，进度照样走到 3/3。
+    expect(progress.at(-1)).toEqual({ done: 3, total: 3 });
   });
 
   it("生图提示词按类别拼装：带 promptDescription 与补充要求，不带界面说明", async () => {
     const generator = countingGenerator();
     await extractImages(context(["pattern"], [], "mock:强调耐用"), deps(generator));
 
-    const prompt = generator.calls[0]?.prompt ?? "";
+    const [derivation] = derivationCalls(generator);
+    const prompt = derivation?.prompt ?? "";
     expect(prompt).toContain("图案");
     // 只有 `promptDescription`（给模型的产物形态描述）进生图提示词（MUST 2b-1、AC-PROMPT-6）。
     expect(prompt).toContain(findCategory("pattern")?.promptDescription);
     expect(prompt).not.toContain(findCategory("pattern")?.description);
     expect(prompt).toContain("补充要求：mock:强调耐用");
-    // 只带本次运行的参考图（融合还没实现时是第一张原图）。
-    expect(generator.calls[0]?.image).toBe("data:image/jpeg;base64,AA==");
+    // 派生阶段的重绘参考仍是第一张原图（换成平面图属 MKACG-1052）。
+    expect(derivation?.image).toBe("data:image/jpeg;base64,AA==");
   });
 
   it("尺寸按原图长宽比推导：3:2 原图请求 1536x1024（AC-LIB-13）", async () => {
     const generator = countingGenerator();
     await extractImages(context(["pattern"]), deps(generator));
 
-    expect(generator.calls[0]?.size).toBe("1536x1024");
+    expect(derivationCalls(generator)[0]?.size).toBe("1536x1024");
   });
 
   it("判定为不存在：记 skipped、保存模型原话、不发起图生图（AC-LIB-11）", async () => {
@@ -218,8 +253,9 @@ describe("提取处理器", () => {
       deps(generator, ["texture"]),
     );
 
-    // 关键断言：图生图调用计数为 0。
-    expect(generator.calls).toHaveLength(0);
+    // 关键断言：判定为不存在就不发起图生图（融合那 1 次不算派生的调用）。
+    expect(derivationCalls(generator)).toHaveLength(0);
+    expect(fusionCalls(generator)).toHaveLength(1);
     expect(outcome.images).toEqual([]);
     expect(outcome.failures).toEqual([]);
     expect(outcome.skipped).toHaveLength(1);
@@ -228,7 +264,8 @@ describe("提取处理器", () => {
       reason: "不存在：画面里没有这个目标",
     });
     // 跳过的条目也算处理完：进度照常推进。
-    expect(progress.at(-1)).toEqual({ done: 1, total: 2 });
+    // 融合 1 项 + 跳过的 1 个类别：两项都算处理完，进度走到 2/2。
+    expect(progress.at(-1)).toEqual({ done: 2, total: 2 });
   });
 
   it("先判定再提取：每个类别都先问一次视觉模型，存在时才调图生图", async () => {
@@ -240,11 +277,13 @@ describe("提取处理器", () => {
       vision: judge,
       compress,
       readSize,
+      montage,
     });
 
-    // 2 个类别 = 2 次判定；只有 pattern 发起图生图。
+    // 2 个类别 = 2 次判定；只有 pattern 发起图生图（融合那 1 次重绘不算派生）。
     expect(judge.prompts).toHaveLength(2);
-    expect(generator.calls).toHaveLength(1);
+    expect(derivationCalls(generator)).toHaveLength(1);
+    expect(fusionCalls(generator)).toHaveLength(1);
     expect(outcome.skipped.map((skip) => skip.category)).toEqual(["texture"]);
     // 判定提示词要求模型用固定的两个词回答。
     expect(judge.prompts[0]).toContain("只回答「存在」或「不存在」");
@@ -265,10 +304,11 @@ describe("提取处理器", () => {
       vision: judge,
       compress,
       readSize,
+      montage,
     });
 
     expect(judge.materialPrompts).toHaveLength(1);
-    const prompt = generator.calls[0]?.prompt ?? "";
+    const prompt = derivationCalls(generator)[0]?.prompt ?? "";
     expect(prompt).toContain("Material: 深灰色织物，表面有细密斜纹");
     // 材质描述排在输出要求之前：先说清是什么材质，再说按哪种要求处理。
     expect(prompt.indexOf("Material: ")).toBeLessThan(prompt.indexOf("输出要求："));
@@ -283,34 +323,37 @@ describe("提取处理器", () => {
       vision: judge,
       compress,
       readSize,
+      montage,
     });
 
     // 关键断言：拿不到描述只是少一段提示词，不记失败、不影响产出。
     expect(judge.materialPrompts).toHaveLength(1);
     expect(outcome.failures).toEqual([]);
     expect(outcome.images).toHaveLength(1);
-    expect(generator.calls).toHaveLength(1);
-    for (const call of generator.calls) {
+    expect(derivationCalls(generator)).toHaveLength(1);
+    for (const call of derivationCalls(generator)) {
       expect(call.prompt).not.toContain("Material:");
     }
   });
 
-  it("没有可用的理解网关：按失败处理，不跳过判定直接提取", async () => {
+  it("没有可用的理解网关：融合读图就失败，不跳过读图直接重绘", async () => {
     const generator = countingGenerator();
-    const outcome = await extractImages(context(["pattern"]), {
-      generator,
-      vision: null,
-      compress,
-      readSize,
-    });
 
-    expect(generator.calls).toHaveLength(0);
-    expect(outcome.images).toEqual([]);
-    expect(outcome.failures[0]).toMatchObject({
-      category: "pattern",
-      code: EXTRACTION_ERROR_CODES.visionFailed,
+    // 融合的第一步就是读图：没有理解网关时整次运行以 FUSION_FAILED 结束（AC-14-4.1）。
+    await expect(
+      extractImages(context(["pattern"]), {
+        generator,
+        vision: null,
+        compress,
+        readSize,
+        montage,
+      }),
+    ).rejects.toMatchObject({
+      code: EXTRACTION_ERROR_CODES.fusionFailed,
+      message: expect.stringContaining("magpie-vision"),
     });
-    expect(outcome.failures[0]?.message).toContain("magpie-vision");
+    // 一次上游调用都没发生：没有描述就不重绘。
+    expect(generator.calls).toHaveLength(0);
   });
 
   it("判定回复里没有「存在 / 不存在」：如实失败，不替模型下结论", async () => {
@@ -320,9 +363,11 @@ describe("提取处理器", () => {
       vision: { analyzeImage: async () => "看起来像是有的" },
       compress,
       readSize,
+      montage,
     });
 
-    expect(generator.calls).toHaveLength(0);
+    // 融合读图把那句话当成描述（非空）走完了，但每个类别的判定都拿不到结论：如实记失败、不发起图生图。
+    expect(derivationCalls(generator)).toHaveLength(0);
     expect(outcome.failures[0]?.code).toBe(EXTRACTION_ERROR_CODES.visionFailed);
     expect(outcome.failures[0]?.message).toContain("看起来像是有的");
   });
@@ -355,9 +400,10 @@ describe("提取处理器", () => {
     await expect(
       extractImages(
         { ...base, signal: controller.signal },
-        { generator: slowGenerator, vision: vision(), compress, readSize, watermark },
+        { generator: slowGenerator, vision: vision(), compress, readSize, montage, watermark },
       ),
     ).rejects.toMatchObject({ code: EXTRACTION_ERROR_CODES.timeout });
+    // 中止发生在融合那一次重绘之后：派生一项都没开始。
     expect(generator.calls).toHaveLength(1);
   });
 
@@ -374,16 +420,111 @@ describe("提取处理器", () => {
   });
 
   it("不发任何文案请求：提取处理器只依赖出图适配器", async () => {
-    // 用调用计数锁住：一次提取只调图片生成，次数等于类别数。
+    // 用调用计数锁住：一次提取只调图片生成 —— 融合 1 次 + 每个类别 1 次（2 个类别 = 3 次）。
     const generator = vi.fn(countingGenerator().generate);
     await extractImages(context(["pattern", "texture"]), {
       generator: { generate: generator },
       vision: vision(),
       compress,
       readSize,
+      montage,
       watermark,
     });
-    expect(generator).toHaveBeenCalledTimes(2);
+    expect(generator).toHaveBeenCalledTimes(3);
+  });
+});
+
+/**
+ * 第一段：融合（MKACG-1051、ADR 0014 第 2 节）—— 多张原图 → 一张平面图，之后才派生。
+ * 提示词与串行顺序由 `fusion.test.ts` 单独锁住；这里只锁「处理器怎么把它接进去」。
+ */
+describe("融合先于派生（AC-14-3、AC-14-4）", () => {
+  it("AC-14-3.2 先读图写描述、再重绘，然后才按类别处理", async () => {
+    const generator = countingGenerator();
+    const judge = vision();
+
+    const outcome = await extractImages(context(["pattern", "texture"]), {
+      generator,
+      vision: judge,
+      compress,
+      readSize,
+      montage,
+    });
+
+    // 视觉那边：1 次融合读图 + 2 次类别判定，融合在前。
+    expect(judge.fusionPrompts).toHaveLength(1);
+    expect(judge.prompts).toHaveLength(2);
+    // 图生图那边：第 1 次是融合的重绘，后面 2 次才是派生。
+    expect(fusionCalls(generator)).toHaveLength(1);
+    expect(generator.calls[0]?.prompt).toContain(FUSION_REDRAW_MARK);
+    expect(derivationCalls(generator)).toHaveLength(2);
+    // 重绘的提示词带着视觉给出的那段描述。
+    expect(generator.calls[0]?.prompt).toContain(judge.fusionDescription);
+    expect(outcome.failures).toEqual([]);
+  });
+
+  it("AC-14-3.3 融合产物随结果交回：字节与类型就是重绘那张图", async () => {
+    const outcome = await extractImages(context(["pattern"]), deps(countingGenerator()));
+
+    expect(outcome.flatImage.mimeType.startsWith("image/")).toBe(true);
+    expect(outcome.flatImage.bytes.equals(Buffer.from("png"))).toBe(true);
+    expect(outcome.flatImage).toMatchObject({ width: 1536, height: 1024 });
+  });
+
+  it("AC-14-3.1 融合看到全部选中原图：2 张都进拼图，提示词逐张点名", async () => {
+    const received: Array<readonly Buffer[]> = [];
+    const judge = vision();
+
+    await extractImages(context(["pattern"]), {
+      generator: countingGenerator(),
+      vision: judge,
+      compress,
+      readSize,
+      montage: async (sources) => {
+        received.push(sources);
+        return Buffer.from("sheet");
+      },
+    });
+
+    expect(received[0]).toHaveLength(2);
+    expect(judge.fusionPrompts[0]).toContain("原图 1");
+    expect(judge.fusionPrompts[0]).toContain("原图 2");
+  });
+
+  it("AC-14-4.1 视觉读图抛错：整次运行 FUSION_FAILED，不再按类别调上游", async () => {
+    const generator = countingGenerator();
+    const failing: VisionAnalyzer = {
+      async analyzeImage(input) {
+        if (input.prompt.includes(FUSION_DESCRIBE_MARK)) {
+          throw new Error("图片理解网关返回 500");
+        }
+        return "存在：目标位于画面中央";
+      },
+    };
+
+    await expect(
+      extractImages(context(["pattern", "texture"]), {
+        generator,
+        vision: failing,
+        compress,
+        readSize,
+        montage,
+      }),
+    ).rejects.toMatchObject({ code: EXTRACTION_ERROR_CODES.fusionFailed });
+    // 关键断言：派生一次都没发起（融合读图失败就不重绘）。
+    expect(generator.calls).toHaveLength(0);
+  });
+
+  it("AC-14-4.2 重绘抛错：整次运行 FUSION_FAILED，派生不发图", async () => {
+    // 第 1 次图生图调用就是融合的重绘：让它失败。
+    const generator = countingGenerator(1);
+
+    await expect(
+      extractImages(context(["pattern", "texture"]), deps(generator)),
+    ).rejects.toMatchObject({ code: EXTRACTION_ERROR_CODES.fusionFailed });
+    expect(generator.calls).toHaveLength(1);
+    expect(fusionCalls(generator)).toHaveLength(1);
+    expect(derivationCalls(generator)).toHaveLength(0);
   });
 });
 

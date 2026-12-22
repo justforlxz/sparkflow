@@ -98,12 +98,30 @@ export interface ExtractionSkip {
   category: string;
   reason: string;
 }
+/**
+ * 融合产出的平面图（ADR 0014 第 2 节「第一段」、AC-14-3）：
+ * 它不是素材库里的产物（没有类别、不写 `library_asset`），只落盘一次并把 `storage_key`
+ * 记到 `extraction_run.flat_image_key` 上。
+ */
+export interface FlatImage {
+  bytes: Buffer;
+  /** 上游给的类型；落盘按它取扩展名。 */
+  mimeType: string;
+  width: number | null;
+  height: number | null;
+}
 
+/**
+ * 处理器的产出。`flatImage` 是必填的：融合是整次运行的前置，没有平面图就没有可交出的运行
+ * （ADR 0014 第 2 节：融合失败即整次运行失败）—— 融合失败时处理器直接抛错，不会走到这里。
+ */
 export interface ExtractionOutcome {
   images: ExtractedImage[];
   failures: ExtractionFailure[];
   /** 判定为不存在、没有发起图生图的条目。 */
   skipped: ExtractionSkip[];
+  /** 第一段融合出的平面图：由 runner 落盘并把 `flat_image_key` 写到运行上。 */
+  flatImage: FlatImage;
   meta?: Record<string, unknown>;
 }
 

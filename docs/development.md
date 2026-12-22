@@ -60,6 +60,8 @@ docker compose up -d --build
 - **忘记密码**：`pnpm auth:reset-password <email>`（在容器内执行 `docker compose exec app pnpm auth:reset-password ...`），
   改完该账号的全部会话失效。
 - **若将来启用图生图**（ADR 0004）：网关必须能访问本服务的地址，部署时要把对外地址配进环境变量。
+- **k8s 部署**：清单在 homelab 仓库 `homenas` 的 `k8s/sparkflow/`，部署契约与步骤见
+  [k8s.md](k8s.md)。单副本 + `Recreate` 是设计约束，不要改成多副本。
 
 ## 5. 备份与恢复
 

@@ -23,13 +23,13 @@ const RUN_SELECT = {
   id: true,
   collectionId: true,
   status: true,
-  requirement: true,
   categories: true,
   sourceAssetIds: true,
+  flatImageKey: true,
   progress: true,
   error: true,
   extraPrompt: true,
-  currentItemKey: true,
+  currentCategory: true,
   createdAt: true,
   finishedAt: true,
 } as const;
@@ -38,13 +38,13 @@ interface RawRunRow {
   id: string;
   collectionId: string;
   status: string;
-  requirement: string;
   categories: string[];
   sourceAssetIds: string[];
+  flatImageKey: string | null;
   progress: unknown;
   error: unknown;
   extraPrompt: string | null;
-  currentItemKey: string | null;
+  currentCategory: string | null;
   createdAt: Date;
   finishedAt: Date | null;
 }
@@ -54,13 +54,13 @@ function toRunRecord(row: RawRunRow): ExtractionRunRecord {
     id: row.id,
     collectionId: row.collectionId,
     status: row.status as ExtractionStatus,
-    requirement: row.requirement,
     categories: row.categories ?? [],
     sourceAssetIds: row.sourceAssetIds ?? [],
+    flatImageKey: row.flatImageKey,
     progress: (row.progress as ExtractionProgress | null) ?? null,
     error: (row.error as ExtractionErrorRecord | null) ?? null,
     extraPrompt: row.extraPrompt,
-    currentItemKey: row.currentItemKey,
+    currentCategory: row.currentCategory,
     createdAt: row.createdAt,
     finishedAt: row.finishedAt,
   };
@@ -75,7 +75,6 @@ const LIBRARY_SELECT = {
   id: true,
   collectionId: true,
   extractionRunId: true,
-  sourceAssetId: true,
   category: true,
   storageKey: true,
   fileName: true,
@@ -85,30 +84,34 @@ const LIBRARY_SELECT = {
   sortOrder: true,
   watermarkRemoved: true,
   watermarkNote: true,
+  seamScore: true,
+  seamPass: true,
   createdAt: true,
 } as const;
 
 const ITEM_SELECT = {
   id: true,
   extractionRunId: true,
-  sourceAssetId: true,
   category: true,
   status: true,
   libraryAssetId: true,
   skipReason: true,
   error: true,
+  seamScore: true,
+  seamPass: true,
   createdAt: true,
 } as const;
 
 interface RawItemRow {
   id: string;
   extractionRunId: string;
-  sourceAssetId: string;
   category: string;
   status: string;
   libraryAssetId: string | null;
   skipReason: string | null;
   error: unknown;
+  seamScore: number | null;
+  seamPass: boolean | null;
   createdAt: Date;
 }
 
@@ -116,19 +119,19 @@ function toItemRecord(row: RawItemRow): ExtractionItemRecord {
   return {
     id: row.id,
     extractionRunId: row.extractionRunId,
-    sourceAssetId: row.sourceAssetId,
     category: row.category,
     status: row.status as ExtractionItemRecord["status"],
     libraryAssetId: row.libraryAssetId,
     skipReason: row.skipReason,
     error: (row.error as ExtractionItemRecord["error"]) ?? null,
+    seamScore: row.seamScore,
+    seamPass: row.seamPass,
     createdAt: row.createdAt,
   };
 }
 
 export interface NewRunInput {
   collectionId: string;
-  requirement: string;
   categories: string[];
   sourceAssetIds: string[];
   extraPrompt: string | null;
@@ -137,7 +140,7 @@ export interface NewRunInput {
 
 /**
  * 创建运行：状态直接是 queued，进度里的 `total` 在创建时就算好 ——
- * 接口层要立刻给得出「原图数 × 类别数」（AC-LIB-1），不靠执行时补写。
+ * 接口层要立刻给得出「1 + 类别数」，不靠执行时补写。
  */
 export async function createRun(input: NewRunInput): Promise<ExtractionRunRecord> {
   const row = await getDb().extractionRun.create({
@@ -145,7 +148,6 @@ export async function createRun(input: NewRunInput): Promise<ExtractionRunRecord
       id: randomUUID(),
       collectionId: input.collectionId,
       status: "queued",
-      requirement: input.requirement,
       categories: input.categories,
       sourceAssetIds: input.sourceAssetIds,
       extraPrompt: input.extraPrompt,
@@ -187,17 +189,17 @@ export async function claimNextRun(now: Date): Promise<ExtractionRunRecord | nul
 }
 
 /**
- * 进度与「正在处理的那一格」只写 running 的行：终态会清空它们，迟到的写入不该复活它。
- * 两件事同一笔写入，界面看到的就是「第 k 项做完、第 k+1 项在跑」（MKACG-999）。
+ * 进度与「正在处理的类别」只写 running 的行：终态会清空它们，迟到的写入不该复活它。
+ * 两件事同一笔写入，界面看到的就是「第 k 项做完、第 k+1 项在跑」。
  */
 export async function updateRunProgress(
   runId: string,
   progress: ExtractionProgress,
-  currentItemKey: string | null,
+  currentCategory: string | null,
 ): Promise<number> {
   const { count } = await getDb().extractionRun.updateMany({
     where: { id: runId, status: "running" },
-    data: { progress: progress as unknown as Prisma.InputJsonValue, currentItemKey },
+    data: { progress: progress as unknown as Prisma.InputJsonValue, currentCategory },
   });
   return count;
 }
@@ -216,7 +218,7 @@ export async function finishRun(
       finishedAt: now,
       error: jsonOrDbNull(error),
       progress: Prisma.DbNull,
-      currentItemKey: null,
+      currentCategory: null,
     },
   });
   return count;
@@ -234,7 +236,7 @@ export async function failRunningRuns(
       finishedAt: now,
       error: jsonOrDbNull(error),
       progress: Prisma.DbNull,
-      currentItemKey: null,
+      currentCategory: null,
     },
   });
   return count;
@@ -243,9 +245,9 @@ export async function failRunningRuns(
 /**
  * 成功的产出入库：同一批一次写入，素材与运行分开两笔（素材先到，终态后写）。
  *
- * 同一（原图 × 类别）只保留最新一条（MKACG-1007 AC-UX-3）：删旧行、置空旧条目引用、写新行
- * 在同一笔事务里，中途失败不会出现「旧的删了新的没写」。旧行的 `storage_key` 一并返回，
- * 调用方据此删文件。
+ * 同一次运行的同一类别只保留最新一条（ADR 0014 第 2 节、唯一索引
+ * `(extraction_run_id, category)`）：删旧行、置空旧条目引用、写新行在同一笔事务里，
+ * 中途失败不会出现「旧的删了新的没写」。旧行的 `storage_key` 一并返回，调用方据此删文件。
  */
 export async function saveAssets(
   runId: string,
@@ -257,11 +259,8 @@ export async function saveAssets(
   return getDb().$transaction(async (tx) => {
     const replaced = await tx.libraryAsset.findMany({
       where: {
-        collectionId,
-        OR: assets.map((asset) => ({
-          sourceAssetId: asset.sourceAssetId,
-          category: asset.category,
-        })),
+        extractionRunId: runId,
+        category: { in: assets.map((asset) => asset.category) },
       },
       select: { id: true, storageKey: true },
     });
@@ -281,7 +280,6 @@ export async function saveAssets(
         id: randomUUID(),
         collectionId,
         extractionRunId: runId,
-        sourceAssetId: asset.sourceAssetId,
         category: asset.category,
         storageKey: asset.storageKey,
         fileName: asset.fileName,
@@ -291,6 +289,8 @@ export async function saveAssets(
         sortOrder: asset.sortOrder,
         watermarkRemoved: asset.watermarkRemoved,
         watermarkNote: asset.watermarkNote,
+        seamScore: asset.seamScore,
+        seamPass: asset.seamPass,
       })),
       select: LIBRARY_SELECT,
     });
@@ -302,7 +302,7 @@ export async function saveAssets(
   });
 }
 
-/** 写这一批提取条目：三种结局各一条，一次写入（ADR 0011 第 3 条）。 */
+/** 写这一批提取条目：三种结局各一条，一次写入（ADR 0014 第 2 节）。 */
 export async function saveItems(
   runId: string,
   items: readonly ExtractionItemInput[],
@@ -312,12 +312,13 @@ export async function saveItems(
     data: items.map((item) => ({
       id: randomUUID(),
       extractionRunId: runId,
-      sourceAssetId: item.sourceAssetId,
       category: item.category,
       status: item.status,
       libraryAssetId: item.libraryAssetId,
       skipReason: item.skipReason,
       error: jsonOrDbNull(item.error),
+      seamScore: item.seamScore,
+      seamPass: item.seamPass,
     })),
   });
 }

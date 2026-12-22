@@ -59,6 +59,12 @@ export const EXTRACTION_ERROR_CODES = {
   visionFailed: "EXTRACTION_VISION_FAILED",
 } as const;
 
+/** 请求参数的业务子码（写进 `AppError.details.code`，接口层据此给出可判定的错误）。 */
+export const EXTRACTION_VALIDATION_CODES = {
+  /** 一次提取的原图张数不在 2 到 5 之间（AC-14-2.5）。 */
+  sourceCountOutOfRange: "SOURCE_COUNT_OUT_OF_RANGE",
+} as const;
+
 /** 单次提取运行的总超时：一图一类别一次调用，随勾选量增长。 */
 export const DEFAULT_EXTRACTION_TIMEOUT_MS = 45 * 60 * 1000;
 
@@ -69,11 +75,11 @@ export const DEFAULT_POLL_INTERVAL_MS = 1500;
 export const LIBRARY_STORAGE_PREFIX = "library-assets";
 
 /**
- * 一次提取最多勾选多少张原图、多少个类别：只是防超长输入的护栏。
- * 真实上限是资源夹里的原图数与可选类别数。
+ * 一次提取接受的原图张数（ADR 0014 第 3 节「后果」）：2 到 5 张。
+ * 1 张没有融合意义，超过 5 张收益递减且远超模型上下文。这是产品约束，不是技术约束。
  */
-export const MAX_SOURCE_ASSETS = 50;
-export const MAX_CATEGORIES = 10;
+export const MIN_SOURCE_ASSETS = 2;
+export const MAX_SOURCE_ASSETS = 5;
 
 /**
  * 页头「提取状态」的取值（MKACG-1007 AC-UX-2）：由本夹全部原图的完成情况推导，
@@ -112,10 +118,9 @@ export const LIBRARY_COPY = {
     `合计 ${total} 张（本地上传 ${local} 张 · 从资源库 ${pool} 张）`,
   addConfirmAction: (total: number) => `添加 ${total} 张`,
   /** 右栏「提取设置」。 */
-  conditionLabel: "条件",
   extraPromptLabel: "额外补充",
   extraPromptPlaceholder: "例如：只保留干净背景",
-  fixedCategoriesLabel: "固定三类",
+  fixedCategoriesLabel: "固定两类",
   inlineProgressLabel: "提取中",
   /** 页头「提取状态」（MKACG-1007 AC-UX-2）：只由本夹全部原图的完成情况推导。 */
   overviewReady: "已提取",
@@ -123,6 +128,8 @@ export const LIBRARY_COPY = {
   overviewFailed: "有失败项",
   overviewAbsent: "未发现可提取内容",
   overviewIdle: "待提取",
+  /** 结果卡：一次提取一张卡，卡头说明这次用了几张原图。 */
+  runSourceCount: (count: number) => `本次提取用 ${count} 张原图`,
   /** 结果卡的格子状态与操作。 */
   retryAction: "重试",
   retryingLabel: "重试中",

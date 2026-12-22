@@ -89,12 +89,12 @@ async function layout(page: Page) {
   });
 }
 
-/** 结果卡的格子快照：卡（原图 id）、类别与 `data-state`，按页面顺序。 */
+/** 结果卡的格子快照：卡（运行 id）、类别与 `data-state`，按页面顺序。 */
 async function cells(page: Page) {
   return page.evaluate(() =>
     [...document.querySelectorAll('[data-testid="result-card"]')].flatMap((card) =>
       [...card.querySelectorAll('[data-testid="result-cell"]')].map((cell) => ({
-        card: card.getAttribute("data-source-asset-id") ?? "",
+        card: card.getAttribute("data-run-id") ?? "",
         category: cell.getAttribute("data-category") ?? "",
         state: cell.getAttribute("data-state") ?? "",
       })),
@@ -118,8 +118,13 @@ test("AC-UI-1 AC-UI-2 1440 视口：三栏 232 / ≥600 / 268，整页锁高度�
   request,
 }) => {
   await createGateway(request);
-  // 8 张原图：中列内容一定超过一屏，才测得出「只有中列滚」。
+  // 8 张原图 + 12 次提取记录：中列内容一定超过一屏，才测得出「只有中列滚」。
   const collection = await createCollection(request, uniqueName("AC-UI-1"), 8);
+  // 一次提取最多 5 张原图（ADR 0014 第 3 节）：只拿前 4 张发起提取。
+  const sourceAssets = { id: collection.id, assetIds: collection.assetIds.slice(0, 4) };
+  for (let index = 0; index < 12; index += 1) {
+    await extractAndWait(request, sourceAssets, { categories: ["pattern", "texture"] });
+  }
 
   await loginInBrowser(page);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -196,8 +201,8 @@ test("AC-UI-4 三列面板圆角 14px、描边 #e2e5ea、标题栏内边距 10px
   request,
 }) => {
   await createGateway(request);
-  const collection = await createCollection(request, uniqueName("AC-UI-4"), 1);
-  await extractAndWait(request, collection, { categories: ["topdown", "texture", "graphic"] });
+  const collection = await createCollection(request, uniqueName("AC-UI-4"), 2);
+  await extractAndWait(request, collection, { categories: ["pattern", "texture"] });
 
   await loginInBrowser(page);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -370,19 +375,19 @@ test("AC-UI-7 运行中标题下方出现进度条与百分比，进度随 progr
   await expect(page.getByTestId("inline-progress")).toHaveCount(0);
 });
 
-test("AC-UI-8 结果按原图分组：一张图一张卡，三类产出并排；失败格显示原因与「重试」，不存在格显示原因", async ({
+test("AC-UI-8 结果按运行分组：一次提取一张卡，两类产出并排；失败格显示原因与「重试」，不存在格显示原因", async ({
   page,
   request,
 }) => {
   await createGateway(request);
-  const collection = await createCollection(request, uniqueName("AC-UI-8"), 1);
+  const collection = await createCollection(request, uniqueName("AC-UI-8"), 2);
 
-  // 一张原图跑出三种状态：topdown 判定不存在、texture 正常出图、graphic 生图失败。
+  // 一次运行跑出三种状态：pattern 判定不存在、texture 生图失败。
   const run = await extractAndWait(request, collection, {
-    categories: ["topdown", "texture", "graphic"],
-    extraPrompt: `${MOCK_SCRIPT_HINTS.visionAbsentAt}-1 ${MOCK_SCRIPT_HINTS.failImageAt}-2`,
+    categories: ["pattern", "texture"],
+    extraPrompt: `${MOCK_SCRIPT_HINTS.visionAbsentAt}-1 ${MOCK_SCRIPT_HINTS.failImageAt}-1`,
   });
-  expect(run.status).toBe("partial");
+  expect(run.status).toBe("failed");
 
   await loginInBrowser(page);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -393,14 +398,14 @@ test("AC-UI-8 结果按原图分组：一张图一张卡，三类产出并排；
   await expect(cards).toHaveCount(1);
 
   const card = cards.first();
-  // 卡头：原图缩略图 + 文件名 + 三个状态圆点 + 完成数。
+  // 卡头：本次运行的原图缩略图 + 两个状态圆点 + 完成数。
   await expect(card.locator("img").first()).toHaveAttribute("alt", /a0\.png/);
-  await expect(card.getByTestId("result-dot")).toHaveCount(3);
-  await expect(card.getByTestId("result-card-count")).toHaveText("1/3");
+  await expect(card.getByTestId("result-dot")).toHaveCount(2);
+  await expect(card.getByTestId("result-card-count")).toHaveText("0/2");
   await expect(card.getByTestId("result-card-rerun")).toHaveText("重跑");
 
-  // 三类产出并排：完成=缩略图、不存在=灰底与原因、失败=红框、原因与「重试」。
-  await expect(card.getByTestId("image-thumbnail")).toHaveCount(1);
+  // 两类产出并排：不存在=灰底与原因、失败=红框、原因与「重试」。
+  await expect(card.getByTestId("image-thumbnail")).toHaveCount(0);
   const absent = card.locator('[data-testid="result-cell"][data-state="absent"]');
   const failed = card.locator('[data-testid="result-cell"][data-state="failed"]');
   await expect(absent).toHaveCount(1);
@@ -416,10 +421,10 @@ test("AC-UI-9 单格「重试」：点击后该格立刻显示「重试中」+ �
   request,
 }) => {
   await createGateway(request);
-  const collection = await createCollection(request, uniqueName("AC-UI-9"), 1);
-  await extractAndWait(request, collection, {
-    categories: ["topdown", "texture", "graphic"],
-    extraPrompt: `${MOCK_SCRIPT_HINTS.visionAbsentAt}-1 ${MOCK_SCRIPT_HINTS.failImageAt}-2`,
+  const collection = await createCollection(request, uniqueName("AC-UI-9"), 2);
+  const run = await extractAndWait(request, collection, {
+    categories: ["pattern", "texture"],
+    extraPrompt: `${MOCK_SCRIPT_HINTS.visionAbsentAt}-1 ${MOCK_SCRIPT_HINTS.failImageAt}-1`,
   });
 
   await loginInBrowser(page);
@@ -427,13 +432,14 @@ test("AC-UI-9 单格「重试」：点击后该格立刻显示「重试中」+ �
   await page.goto(`/collections/${collection.id}`);
 
   const results = page.getByTestId("column-results");
-  const failed = results.locator('[data-testid="result-cell"][data-state="failed"]');
+  const oldCard = results.locator(`[data-testid="result-card"][data-run-id="${run.id}"]`);
+  const failed = oldCard.locator('[data-testid="result-cell"][data-state="failed"]');
   await expect(failed).toHaveCount(1);
 
   await failed.getByTestId("result-cell-retry").click();
 
   // 立刻变成「重试中」，并且真的在扫光。
-  const pending = results.locator('[data-testid="result-cell"][data-state="pending"]');
+  const pending = oldCard.locator('[data-testid="result-cell"][data-state="pending"]');
   await expect(pending).toHaveCount(1);
   await expect(pending).toHaveText("重试中");
   const animation = await pending.evaluate(
@@ -441,36 +447,36 @@ test("AC-UI-9 单格「重试」：点击后该格立刻显示「重试中」+ �
   );
   expect(animation, "重试中的格子有扫光动画").toBe("sparkflow-sweep");
 
-  // 重试只重跑这一格：跑完变「完成」，另外两格的结果不受影响。
-  await expect(failed).toHaveCount(0, { timeout: 60_000 });
-  await expect(results.getByTestId("image-thumbnail")).toHaveCount(2);
-  await expect(results.getByTestId("result-card-count")).toHaveText("2/3");
-  await expect(
-    results.locator('[data-testid="result-cell"][data-state="absent"]'),
-    "不存在的那一格没有被重试",
-  ).toHaveCount(1);
+  // 重试只重跑这一格：新的提取记录多一张卡，卡里只有这一类产物。
+  await expect(results.getByTestId("result-card")).toHaveCount(2, { timeout: 60_000 });
+  const retriedCard = results.getByTestId("result-card").first();
+  await expect(retriedCard.getByTestId("image-thumbnail")).toHaveCount(1);
+  await expect(retriedCard.getByTestId("result-card-count")).toHaveText("1/2");
+  // 旧记录是这次提取的存档：它的失败格与不存在格都还在。
+  await expect(oldCard.locator('[data-testid="result-cell"][data-state="failed"]')).toHaveCount(1);
+  await expect(oldCard.locator('[data-testid="result-cell"][data-state="absent"]')).toHaveCount(1);
 });
 
-test("AC-PROG-1 AC-PROG-2 AC-PROG-3 运行中恰好一格「处理中」、其余「等待中」，各格用自己的原图模糊图做底", async ({
+test("AC-PROG-1 AC-PROG-2 AC-PROG-3 运行中恰好一格「处理中」、其余「等待中」，各格用同一次运行的参考图模糊做底", async ({
   page,
   request,
 }) => {
   await createGateway(request);
-  // 2 张原图 × 3 类 = 6 项：一次运行里既有正在处理的那一格，也有还没轮到的格子。
+  // 一次运行有两格：既有正在处理的那一格，也有还没轮到的格子。
   const collection = await createCollection(request, uniqueName("AC-PROG-1"), 2);
 
   await loginInBrowser(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/collections/${collection.id}`);
 
-  // mock 出图每次慢 2 秒：一次运行约 12 秒，界面每 3 秒轮询一次，才采得到两次中间态。
-  await page.getByTestId("extra-prompt").fill(`${MOCK_SCRIPT_HINTS.delayImageMs}-2000`);
+  // mock 出图每次慢 4 秒：一次运行约 8 秒，界面每 3 秒轮询一次，才采得到两次中间态。
+  await page.getByTestId("extra-prompt").fill(`${MOCK_SCRIPT_HINTS.delayImageMs}-4000`);
   await page.getByTestId("extract-submit").click();
 
   const results = page.getByTestId("column-results");
-  await expect(results.getByTestId("result-card")).toHaveCount(2);
+  await expect(results.getByTestId("result-card")).toHaveCount(1);
 
-  // 等 worker 认领并指出当前条目：恰好 1 格「处理中」，其余 5 格「等待中」（AC-PROG-1）。
+  // 等 worker 认领并指出当前类别：恰好 1 格「处理中」，另一格「等待中」（AC-PROG-1）。
   await expect
     .poll(
       async () => (await cells(page)).filter((cell) => cell.state === "pending").length,
@@ -480,17 +486,12 @@ test("AC-PROG-1 AC-PROG-2 AC-PROG-3 运行中恰好一格「处理中」、其�
 
   const first = await cells(page);
   expect(first.filter((cell) => cell.state === "pending")).toHaveLength(1);
-  expect(first.filter((cell) => cell.state === "waiting")).toHaveLength(5);
-  const processing = first.find((cell) => cell.state === "pending");
-  const sameCard = first.filter((cell) => cell.card === processing?.card);
-  expect(sameCard, "同属一张原图的三格").toHaveLength(3);
-  expect(sameCard.filter((cell) => cell.state === "pending")).toHaveLength(1);
-  expect(sameCard.filter((cell) => cell.state === "waiting")).toHaveLength(2);
+  expect(first.filter((cell) => cell.state === "waiting")).toHaveLength(1);
 
-  // 底色是各卡自己的原图缩略图，模糊处理；两张卡不串图（AC-PROG-3）。
+  // 底色是这次运行的参考图缩略图，模糊处理（AC-PROG-3）。
   const covers = await page.evaluate(() =>
     [...document.querySelectorAll('[data-testid="result-card"]')].map((card) => ({
-      card: card.getAttribute("data-source-asset-id") ?? "",
+      card: card.getAttribute("data-run-id") ?? "",
       header: card.querySelector("img")?.getAttribute("src") ?? null,
       cells: [...card.querySelectorAll('[data-testid="result-cell"]')]
         .filter((cell) => ["pending", "waiting"].includes(cell.getAttribute("data-state") ?? ""))
@@ -504,11 +505,10 @@ test("AC-PROG-1 AC-PROG-2 AC-PROG-3 运行中恰好一格「处理中」、其�
     })),
   );
   expect(covers.map((cover) => cover.header)).not.toContain(null);
-  expect(new Set(covers.map((cover) => cover.header)).size, "两张原图的缩略图不同").toBe(2);
   for (const cover of covers) {
-    expect(cover.cells.length, "运行进行中：每张卡都有还没出结论的格子").toBeGreaterThan(0);
+    expect(cover.cells.length, "运行进行中：卡片上有还没出结论的格子").toBeGreaterThan(0);
     for (const cell of cover.cells) {
-      expect(cell.src, "格子底色是这一格自己那张原图").toBe(cover.header);
+      expect(cell.src, "格子底色是这次运行的参考图").toBe(cover.header);
       expect(cell.filter ?? "", "底色是模糊图").toContain("blur(");
     }
   }
@@ -536,9 +536,9 @@ test("AC-PROG-1 AC-PROG-2 AC-PROG-3 运行中恰好一格「处理中」、其�
       { timeout: 60_000 },
     )
     .toBe(0);
-  // 完成后六格都是缩略图（完成态用的是 ImageLightbox，没有 data-state）。
-  await expect(results.getByTestId("image-thumbnail")).toHaveCount(6);
-  await expect(results.getByTestId("result-card-count")).toHaveText(["3/3", "3/3"]);
+  // 完成后两格都是缩略图（完成态用的是 ImageLightbox，没有 data-state）。
+  await expect(results.getByTestId("image-thumbnail")).toHaveCount(2);
+  await expect(results.getByTestId("result-card-count")).toHaveText(["2/2"]);
 });
 
 test("AC-PROG-4 AC-PROG-5 从未提取过的格子仍是 idle 且不放图；跑完的运行不再留下 pending", async ({
@@ -548,12 +548,11 @@ test("AC-PROG-4 AC-PROG-5 从未提取过的格子仍是 idle 且不放图；跑
   await createGateway(request);
   const collection = await createCollection(request, uniqueName("AC-PROG-4"), 2);
 
-  // 只跑第一张原图：第二张原图的格子没有被任何运行覆盖过。
+  // 只跑一类：另一类没有被这次运行覆盖过。
   const created = await request.post(`/api/collections/${collection.id}/extractions`, {
     data: {
-      sourceAssetIds: [collection.assetIds[0]],
-      categories: ["topdown", "texture", "graphic"],
-      requirement: "faithful",
+      sourceAssetIds: collection.assetIds,
+      categories: ["pattern"],
     },
   });
   expect(created.status()).toBe(201);
@@ -565,14 +564,12 @@ test("AC-PROG-4 AC-PROG-5 从未提取过的格子仍是 idle 且不放图；跑
   await page.goto(`/collections/${collection.id}`);
 
   const results = page.getByTestId("column-results");
-  const idleCard = results.locator(
-    `[data-testid="result-card"][data-source-asset-id="${collection.assetIds[1]}"]`,
-  );
-  const idleCells = idleCard.locator('[data-testid="result-cell"][data-state="idle"]');
-  await expect(idleCells).toHaveCount(3);
+  const card = results.locator(`[data-testid="result-card"][data-run-id="${run.id}"]`);
+  const idleCells = card.locator('[data-testid="result-cell"][data-state="idle"]');
+  await expect(idleCells).toHaveCount(1);
   await expect(idleCells.first()).toHaveText("未提取");
   // 从未提取：虚线描边、不放图（AC-PROG-4）。
-  await expect(idleCard.locator('[data-testid="result-cell"] img')).toHaveCount(0);
+  await expect(idleCells.locator("img")).toHaveCount(0);
 
   // 跑完的运行不再有「处理中 / 等待中」（AC-PROG-5）。
   await expect
@@ -584,12 +581,9 @@ test("AC-PROG-4 AC-PROG-5 从未提取过的格子仍是 idle 且不放图；跑
     )
     .toBe(0);
 
-  // 跑过的那张原图三格都是完成态（缩略图），不是「等待中」。
-  const doneCard = results.locator(
-    `[data-testid="result-card"][data-source-asset-id="${collection.assetIds[0]}"]`,
-  );
-  await expect(doneCard.getByTestId("image-thumbnail")).toHaveCount(3);
-  await expect(doneCard.getByTestId("result-card-count")).toHaveText("3/3");
+  // 跑过的那一格是完成态（缩略图），不是「等待中」。
+  await expect(card.getByTestId("image-thumbnail")).toHaveCount(1);
+  await expect(card.getByTestId("result-card-count")).toHaveText("1/2");
 });
 
 test("AC-UI-10 375 视口无横向溢出；单列；缩略图 2 列；弹窗完整可见", async ({ page, request }) => {

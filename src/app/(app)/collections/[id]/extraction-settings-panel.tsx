@@ -2,27 +2,23 @@
 
 import { ErrorState } from "@/components/ui/ErrorState";
 import { Panel } from "@/components/ui/Panel";
-import { buttonClass, CHECKBOX_CLASS, LABEL_CLASS, TEXTAREA_CLASS } from "@/components/ui/styles";
-import { SELECTABLE_CATEGORIES } from "@/modules/extraction/categories";
+import { buttonClass, LABEL_CLASS, TEXTAREA_CLASS } from "@/components/ui/styles";
+import { EXTRACTION_CATEGORIES } from "@/modules/extraction/categories";
 import { LIBRARY_COPY } from "@/modules/extraction/constants";
-import { EXTRACT_REQUIREMENTS } from "@/modules/image-generation/styles";
 import { COLLECTION_COPY } from "@/modules/media-collection/constants";
 import type { CollectionDetailView } from "@/modules/media-collection/service";
 
 /**
  * 右栏「提取设置」与它下面的「来源信息」（MKACG-974 范围 4）。
  *
- * 类别是**固定三类**（桌面俯视图 / 基本纹理 / 形象设计），界面只做说明、不给勾选框：
- * 每张原图都要走完三类判定，结果卡才是「三类产出并排」（AC-UI-8）。
+ * 类别是**固定两类**（图案 / 纹理），界面只做说明、不给勾选框：
+ * 每类都要走完判定，结果卡才是「两类产出并排」（AC-14-5.5）。
  *
- * 「条件」沿用数据层的单值 `requirement`（ADR 0009、prd/05 三项互斥），
- * 因此这里是单选：一项「忠实还原」与一项「去反光」给模型的指令本身互相冲突
- * （一个要求保留瑕疵、一个要求去掉高光），选多项没有明确语义。
+ * 「提取要求」已随两段式提取删除（ADR 0014 第 4 节）：融合怎么做由提示词固定，
+ * 新流程没有这个选择项。
  */
 export interface SettingsColumnProps {
   collection: CollectionDetailView;
-  requirement: string;
-  onRequirementChange(value: string): void;
   extraPrompt: string;
   onExtraPromptChange(value: string): void;
   submitting: boolean;
@@ -33,8 +29,6 @@ export interface SettingsColumnProps {
 
 export function SettingsColumn({
   collection,
-  requirement,
-  onRequirementChange,
   extraPrompt,
   onExtraPromptChange,
   submitting,
@@ -64,26 +58,6 @@ export function SettingsColumn({
         <div className="space-y-4">
           {error ? <ErrorState message={error} /> : null}
 
-          <fieldset className="space-y-2">
-            <legend className={LABEL_CLASS}>{LIBRARY_COPY.conditionLabel}</legend>
-            {EXTRACT_REQUIREMENTS.map((entry) => (
-              <label key={entry.value} className="flex items-start gap-2">
-                <input
-                  type="radio"
-                  name="extraction-requirement"
-                  className={`${CHECKBOX_CLASS} mt-0.5`}
-                  value={entry.value}
-                  checked={requirement === entry.value}
-                  onChange={() => onRequirementChange(entry.value)}
-                />
-                <span className="min-w-0">
-                  <span className="block text-body text-ink">{entry.label}</span>
-                  <span className="block text-caption text-ink-tertiary">{entry.description}</span>
-                </span>
-              </label>
-            ))}
-          </fieldset>
-
           <label className="block space-y-1.5">
             <span className={LABEL_CLASS}>{LIBRARY_COPY.extraPromptLabel}</span>
             <textarea
@@ -100,7 +74,7 @@ export function SettingsColumn({
             <p className={LABEL_CLASS}>{LIBRARY_COPY.fixedCategoriesLabel}</p>
             {/* 这段文案直接给用户看，只有 `description`（界面说明），不含提示词工程术语（AC-PROMPT-6）。 */}
             <ul className="space-y-1" data-testid="fixed-categories">
-              {SELECTABLE_CATEGORIES.map((category) => (
+              {EXTRACTION_CATEGORIES.map((category) => (
                 <li key={category.value} className="text-caption text-ink-tertiary">
                   <span className="block text-body text-ink-secondary">{category.label}</span>
                   {category.description}

@@ -10,10 +10,10 @@ import {
 /** 材质描述（MKACG-1000、AC-PROMPT-3）：两段式提示词的第一段。 */
 describe("材质描述的提问", () => {
   it("带固定标记，并点出该类别的中文名", () => {
-    const text = buildMaterialPrompt("graphic");
+    const text = buildMaterialPrompt("pattern");
 
     expect(text.startsWith(MATERIAL_PROMPT_MARK)).toBe(true);
-    expect(text).toContain(findCategory("graphic")?.label ?? "");
+    expect(text).toContain(findCategory("pattern")?.label ?? "");
   });
 
   it("只描述材质与图案，不让模型评价或推测用途", () => {

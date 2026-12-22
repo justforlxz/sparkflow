@@ -4,24 +4,24 @@
  * 界面上的删除分两种读法，都只改「看得见的那一份」：
  *
  * - **删除**：从视图里去掉若干条素材，格子里那一格回到「未提取」；
- * - **只保留最新**：MKACG-1007 之前，同一张原图同一类别重跑会叠加产物，这里算出
- *   「除最新一条以外的旧产物」，界面据此提供一次清理。重跑已经不叠加（写入新产物时旧行被顶掉），
- *   这条路径只用于清理改动前的老数据。
+ * - **只保留最新**：同一次运行的同一类别只保留最新一条（ADR 0014 第 2 节、唯一索引
+ *   `(extraction_run_id, category)`），这里算出「除最新一条以外的旧产物」，
+ *   界面据此提供一次清理。重跑已经不叠加（写入新产物时旧行被顶掉），这条路径只用于清理老数据。
  *
  * 真正的删除请求由界面在撤销窗口结束后发出（`components/ui/Toast.tsx` 的 `onExpire`），
  * 所以这里只做视图过滤，不碰请求与状态。单测在 `library-edit.test.ts`。
  */
 import type { LibraryAssetView, LibraryView } from "./view";
 
-/** 同一张原图同一类别下，除最新一条外的旧产物（重跑叠加出来的重复堆积）。 */
+/** 同一次运行同一类别下，除最新一条外的旧产物（重跑叠加出来的重复堆积）。 */
 export function duplicateLibraryAssets(library: LibraryView): LibraryAssetView[] {
-  // 键与 `extractionItemKey` 同一口径：一张原图 × 一个类别就是一格。
+  // 键与 `extractionItemKey` 同一口径：一次运行 × 一个类别就是一格。
   const newest = new Map<string, LibraryAssetView>();
   const stale: LibraryAssetView[] = [];
 
   for (const group of library.groups) {
     for (const asset of group.items) {
-      const key = `${asset.sourceAssetId}|${asset.category}`;
+      const key = `${asset.extractionRunId}|${asset.category}`;
       const current = newest.get(key);
       if (!current) {
         newest.set(key, asset);

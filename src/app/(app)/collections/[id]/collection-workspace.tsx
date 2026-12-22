@@ -9,7 +9,7 @@ import { Pill } from "@/components/ui/Pill";
 import { useToast } from "@/components/ui/Toast";
 import { EXTRACTION_OVERVIEW_TONE } from "@/components/ui/status-tone";
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS, TEXT_LINK_CLASS } from "@/components/ui/styles";
-import { SELECTABLE_CATEGORIES } from "@/modules/extraction/categories";
+import { EXTRACTION_CATEGORIES } from "@/modules/extraction/categories";
 import { EXTRACTION_POLL_INTERVAL_MS, LIBRARY_COPY } from "@/modules/extraction/constants";
 import { extractionItemKey } from "@/modules/extraction/item-key";
 import { duplicateLibraryAssets, removeLibraryAssets } from "@/modules/extraction/library-edit";
@@ -25,7 +25,6 @@ import {
   runFailureText,
 } from "@/modules/extraction/summary";
 import type { ExtractionRunView, LibraryView } from "@/modules/extraction/view";
-import { EXTRACT_REQUIREMENTS } from "@/modules/image-generation/styles";
 import { COLLECTION_COPY } from "@/modules/media-collection/constants";
 import type { CollectionDetailView } from "@/modules/media-collection/service";
 import { CollectionDialog } from "../collection-dialog";
@@ -51,7 +50,7 @@ export interface CollectionWorkspaceProps {
   initialLibrary: LibraryView;
 }
 
-const ALL_CATEGORIES = SELECTABLE_CATEGORIES.map((category) => category.value);
+const ALL_CATEGORIES = EXTRACTION_CATEGORIES.map((category) => category.value);
 
 export function CollectionWorkspace({
   collection,
@@ -80,7 +79,6 @@ export function CollectionWorkspace({
     kind: "delete" | "stale";
     assetIds: string[];
   } | null>(null);
-  const [requirement, setRequirement] = useState<string>(EXTRACT_REQUIREMENTS[0].value);
   const [extraPrompt, setExtraPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState<Set<string>>(() => new Set());
@@ -160,7 +158,7 @@ export function CollectionWorkspace({
   );
   /** 重跑叠加出来的重复产物：同一张原图同一类别只留最新一条。 */
   const staleAssets = useMemo(() => duplicateLibraryAssets(visibleLibrary), [visibleLibrary]);
-  // 结果卡：纯函数算出「每张原图的三类产出」，再叠加本地点了「重试」但运行还没回来的格子。
+  // 结果卡：纯函数算出「每次运行的两类产出」，再叠加本地点了「重试」但运行还没回来的格子。
   const cards = useMemo(() => {
     const built = buildResultCards({ sourceAssets: assets, library: visibleLibrary, runs });
     if (retrying.size === 0) return built;
@@ -168,7 +166,7 @@ export function CollectionWorkspace({
     return built.map((card) => ({
       ...card,
       cells: card.cells.map((cell) =>
-        cell.state !== "done" && retrying.has(extractionItemKey(card.sourceAssetId, cell.category))
+        cell.state !== "done" && retrying.has(extractionItemKey(card.runId, cell.category))
           ? { ...cell, state: "pending" as const, asset: null, reason: null, retry: null }
           : cell,
       ),
@@ -193,7 +191,6 @@ export function CollectionWorkspace({
     async (body: {
       sourceAssetIds: string[];
       categories: string[];
-      requirement: string;
       extraPrompt?: string;
     }): Promise<void> => {
       const data = await fetchJson<{ run: ExtractionRunView }>(
@@ -209,14 +206,13 @@ export function CollectionWorkspace({
     setSubmitting(true);
     setError(null);
     try {
-      // 按资源夹里的原图顺序提交，勾选顺序不影响调用顺序；类别固定三类。
+      // 按资源夹里的原图顺序提交，勾选顺序不影响调用顺序；类别固定两类。
       const sourceAssetIds = assets
         .filter((asset) => selected.has(asset.id))
         .map((asset) => asset.id);
       await startExtraction({
         sourceAssetIds,
         categories: ALL_CATEGORIES,
-        requirement,
         extraPrompt: extraPrompt.trim() === "" ? undefined : extraPrompt,
       });
     } catch (cause) {
@@ -227,15 +223,14 @@ export function CollectionWorkspace({
   }
 
   async function retryCell(cell: ResultCellRetry): Promise<void> {
-    const key = extractionItemKey(cell.sourceAssetId, cell.category);
+    const key = extractionItemKey(cell.runId, cell.category);
     // 先把这一格标成「重试中」：运行创建接口返回前也有反馈，不必等下一次轮询。
     setRetrying((current) => new Set(current).add(key));
     setError(null);
     try {
       await startExtraction({
-        sourceAssetIds: [cell.sourceAssetId],
+        sourceAssetIds: cell.sourceAssetIds,
         categories: [cell.category],
-        requirement: cell.requirement,
       });
     } catch (cause) {
       setRetrying((current) => {
@@ -251,9 +246,8 @@ export function CollectionWorkspace({
     setError(null);
     try {
       await startExtraction({
-        sourceAssetIds: [card.sourceAssetId],
+        sourceAssetIds: card.sourceAssets.map((asset) => asset.id),
         categories: ALL_CATEGORIES,
-        requirement: card.requirement ?? requirement,
       });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "重跑失败");
@@ -452,8 +446,6 @@ export function CollectionWorkspace({
         <div data-testid="column-settings" className="min-w-0 min-[1240px]:min-h-0">
           <SettingsColumn
             collection={collection}
-            requirement={requirement}
-            onRequirementChange={setRequirement}
             extraPrompt={extraPrompt}
             onExtraPromptChange={setExtraPrompt}
             submitting={submitting}

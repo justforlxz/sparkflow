@@ -19,8 +19,8 @@ afterEach(cleanup);
 
 function doneCell(watermarkRemoved: boolean, watermarkNote: string | null): ResultCellView {
   return {
-    category: "topdown",
-    label: "桌面俯视图",
+    category: "pattern",
+    label: "图案",
     state: "done",
     asset: {
       id: "library-1",
@@ -29,6 +29,8 @@ function doneCell(watermarkRemoved: boolean, watermarkNote: string | null): Resu
       thumbnailUrl: "/api/files/library/library-1?w=400",
       watermarkRemoved,
       watermarkNote,
+      seamScore: 1.2,
+      seamPass: true,
     },
     reason: null,
     retry: null,
@@ -38,7 +40,7 @@ function doneCell(watermarkRemoved: boolean, watermarkNote: string | null): Resu
 function idleCell(): ResultCellView {
   return {
     category: "texture",
-    label: "基本纹理",
+    label: "纹理",
     state: "idle",
     asset: null,
     reason: null,
@@ -48,13 +50,13 @@ function idleCell(): ResultCellView {
 
 function card(cells: ResultCellView[]): ResultCardView {
   return {
-    sourceAssetId: "asset-1",
-    fileName: "asset-1.png",
-    thumbnailUrl: "/api/files/media/asset-1",
+    runId: "run-1",
+    sourceAssets: [
+      { id: "asset-1", fileName: "asset-1.png", thumbnailUrl: "/api/files/media/asset-1" },
+    ],
     cells,
     done: cells.filter((cell) => cell.state === "done").length,
     total: cells.length,
-    requirement: "faithful",
   };
 }
 

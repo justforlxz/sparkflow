@@ -45,7 +45,7 @@ export interface ExtractionOverview {
   state: ExtractionOverviewState;
   /** 界面直接显示的中文标签。 */
   label: string;
-  /** 已经有产物的格数（原图 × 类别）。 */
+  /** 已经有产物的格数（运行 × 类别）。 */
   done: number;
   /** 全部格数。 */
   total: number;
@@ -60,8 +60,8 @@ const OVERVIEW_LABELS: Record<ExtractionOverviewState, string> = {
 };
 
 /**
- * 页头「提取状态」唯一口径（MKACG-1007 AC-UX-2）：由本夹**全部原图**的格子推导，
- * 抄最近一条运行的状态会把「只跑了一张图」读成「已完成」。
+ * 页头「提取状态」唯一口径（MKACG-1007 AC-UX-2）：由本夹**全部提取运行**的格子推导，
+ * 抄最近一条运行的状态会把「只跑了一部分」读成「已完成」。
  *
  * 判定顺序（先命中先返回，保证同一种数据只有一个答案）：
  * 1. 每格都有产物 → `ready`「已提取」；

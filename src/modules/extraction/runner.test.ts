@@ -23,7 +23,7 @@ const AGENT: AgentSnapshot = {
   modelId: "image-model",
   role: "提取师",
   systemPrompt: "只做提取",
-  outputRequirements: "每张原图各出一张",
+  outputRequirements: "每类各出一张",
 };
 
 const COLLECTION: CollectionContext = {
@@ -42,13 +42,13 @@ function run(overrides: Partial<ExtractionRunRecord> = {}): ExtractionRunRecord 
     id: "run-1",
     collectionId: "collection-1",
     status: "queued",
-    requirement: "faithful",
-    categories: ["topdown", "texture"],
+    categories: ["pattern", "texture"],
     sourceAssetIds: ["asset-1", "asset-2"],
-    progress: { done: 0, total: 4 },
+    flatImageKey: null,
+    progress: { done: 0, total: 3 },
     error: null,
     extraPrompt: null,
-    currentItemKey: null,
+    currentCategory: null,
     createdAt: new Date("2026-11-21T00:00:00Z"),
     finishedAt: null,
     ...overrides,
@@ -87,14 +87,13 @@ function harness(
     failRunningRuns: vi.fn(async () => 0),
     saveAssets: vi.fn(async (_runId: string, _collectionId: string, assets: readonly LibraryAssetInput[]) => {
       saved.push([...assets]);
-      // 真实实现返回落库后的记录：条目要用它拿到 `library_asset_id`（ADR 0011 第 3 条）。
+      // 真实实现返回落库后的记录：条目要用它拿到 `library_asset_id`（ADR 0014 第 2 节）。
       const records = assets.map(
         (asset, index) =>
           ({
             id: `library-${index + 1}`,
             collectionId: "collection-1",
             extractionRunId: "run-1",
-            sourceAssetId: asset.sourceAssetId,
             category: asset.category,
             storageKey: asset.storageKey,
             fileName: asset.fileName,
@@ -104,6 +103,8 @@ function harness(
             sortOrder: asset.sortOrder,
             watermarkRemoved: asset.watermarkRemoved,
             watermarkNote: asset.watermarkNote,
+            seamScore: asset.seamScore,
+            seamPass: asset.seamPass,
             createdAt: new Date("2026-11-21T00:00:00Z"),
           }) satisfies LibraryAssetRecord,
       );
@@ -122,10 +123,11 @@ function harness(
         width: image.width ?? null,
         height: image.height ?? null,
         category: image.category,
-        sourceAssetId: image.sourceAssetId,
         sortOrder: image.sortOrder,
         watermarkRemoved: image.watermarkRemoved,
         watermarkNote: image.watermarkNote,
+        seamScore: image.seamScore ?? null,
+        seamPass: image.seamPass ?? null,
       })),
     ),
     discard: vi.fn(async (storageKeys: readonly string[]) => {
@@ -135,15 +137,16 @@ function harness(
   return { store, files, saved, items, finished, discarded };
 }
 
-function image(sourceAssetId: string, category: string, sortOrder: number): ExtractedImage {
+function image(category: string, sortOrder: number): ExtractedImage {
   return {
     bytes: Buffer.from("png"),
     mimeType: "image/png",
     category,
-    sourceAssetId,
     sortOrder,
     watermarkRemoved: true,
     watermarkNote: null,
+    seamScore: 1.5,
+    seamPass: true,
   };
 }
 
@@ -171,14 +174,9 @@ describe("提取运行执行器", () => {
     const parts = harness(run());
     const runner = makeRunner(parts, {
       run: async (context) => {
-        await context.reportProgress({ done: 4, total: 4 }, null);
+        await context.reportProgress({ done: 2, total: 3 }, null);
         return {
-          images: [
-            image("asset-1", "topdown", 1),
-            image("asset-1", "texture", 1),
-            image("asset-2", "topdown", 2),
-            image("asset-2", "texture", 2),
-          ],
+          images: [image("pattern", 1), image("texture", 2)],
           failures: [],
           skipped: [],
         };
@@ -186,42 +184,30 @@ describe("提取运行执行器", () => {
     });
 
     expect(await runner.runOnce()).toEqual({ ran: true, runId: "run-1", status: "succeeded" });
-    // 4 条素材（2 张原图 × 2 个类别）一次入库，各带来源原图与类别（AC-LIB-1）。
+    // 2 条素材（运行 × 2 个类别）一次入库，各带类别与四方连续判定。
     expect(parts.saved).toHaveLength(1);
-    expect(parts.saved[0]).toHaveLength(4);
-    expect(parts.saved[0]?.map((asset) => asset.category).sort()).toEqual([
-      "texture",
-      "texture",
-      "topdown",
-      "topdown",
-    ]);
-    expect(parts.store.updateRunProgress).toHaveBeenCalledWith("run-1", { done: 4, total: 4 }, null);
+    expect(parts.saved[0]).toHaveLength(2);
+    expect(parts.saved[0]?.map((asset) => asset.category).sort()).toEqual(["pattern", "texture"]);
+    expect(parts.saved[0]?.[0]).toMatchObject({ seamScore: 1.5, seamPass: true });
+    expect(parts.store.updateRunProgress).toHaveBeenCalledWith("run-1", { done: 2, total: 3 }, null);
     expect(parts.finished).toEqual([{ status: "succeeded", error: null }]);
     // 每条素材都写一条 succeeded 条目，并指回它的素材 id。
-    expect(parts.items[0]?.map((item) => item.status)).toEqual([
-      "succeeded",
-      "succeeded",
-      "succeeded",
-      "succeeded",
-    ]);
+    expect(parts.items[0]?.map((item) => item.status)).toEqual(["succeeded", "succeeded"]);
     expect(parts.items[0]?.map((item) => item.libraryAssetId)).toEqual([
       "library-1",
       "library-2",
-      "library-3",
-      "library-4",
     ]);
+    expect(parts.items[0]?.[0]).toMatchObject({ seamScore: 1.5, seamPass: true });
   });
 
   it("一项失败：其余照常入库，运行记 partial 并逐项点名失败原因（AC-LIB-2）", async () => {
     const parts = harness(run());
     const runner = makeRunner(parts, {
       run: async () => ({
-        images: [image("asset-1", "topdown", 1), image("asset-2", "texture", 2)],
+        images: [image("pattern", 1)],
         failures: [
           {
             category: "texture",
-            sourceAssetId: "asset-1",
-            fileName: "a.png",
             code: "UPSTREAM_REJECTED",
             message: "纹理太小",
           },
@@ -231,17 +217,17 @@ describe("提取运行执行器", () => {
     });
 
     expect(await runner.runOnce()).toEqual({ ran: true, runId: "run-1", status: "partial" });
-    expect(parts.saved[0]).toHaveLength(2);
+    expect(parts.saved[0]).toHaveLength(1);
     const finished = parts.finished[0];
     expect(finished?.status).toBe("partial");
     const error = finished?.error as { code: string; message: string; failures: unknown[] };
     expect(error.code).toBe(EXTRACTION_ERROR_CODES.partial);
-    expect(error.message).toContain("a.png");
-    expect(error.message).toContain("已保留 2/3 条素材");
+    expect(error.message).toContain("texture");
+    expect(error.message).toContain("已保留 1/2 条素材");
     expect(error.failures).toHaveLength(1);
     // 失败项也写成条目，带上可读原因。
     const failed = parts.items[0]?.find((item) => item.status === "failed");
-    expect(failed).toMatchObject({ category: "texture", sourceAssetId: "asset-1" });
+    expect(failed).toMatchObject({ category: "texture" });
     expect(failed?.error?.message).toBe("纹理太小");
   });
 
@@ -251,20 +237,8 @@ describe("提取运行执行器", () => {
       run: async () => ({
         images: [],
         failures: [
-          {
-            category: "topdown",
-            sourceAssetId: "asset-1",
-            fileName: "a.png",
-            code: "UPSTREAM_AUTH",
-            message: "密钥不可用",
-          },
-          {
-            category: "texture",
-            sourceAssetId: "asset-2",
-            fileName: "b.png",
-            code: "UPSTREAM_AUTH",
-            message: "密钥不可用",
-          },
+          { category: "pattern", code: "UPSTREAM_AUTH", message: "密钥不可用" },
+          { category: "texture", code: "UPSTREAM_AUTH", message: "密钥不可用" },
         ],
         skipped: [],
       }),
@@ -285,18 +259,8 @@ describe("提取运行执行器", () => {
         images: [],
         failures: [],
         skipped: [
-          {
-            category: "topdown",
-            sourceAssetId: "asset-1",
-            fileName: "a.png",
-            reason: "不存在：画面里没有桌面俯视图",
-          },
-          {
-            category: "texture",
-            sourceAssetId: "asset-2",
-            fileName: "b.png",
-            reason: "不存在：画面里没有可平铺纹理",
-          },
+          { category: "pattern", reason: "不存在：画面里没有图案" },
+          { category: "texture", reason: "不存在：画面里没有可平铺纹理" },
         ],
       }),
     });
@@ -306,7 +270,7 @@ describe("提取运行执行器", () => {
     // 不是失败：没有 error，界面显示「未发现可提取内容」。
     expect(parts.finished).toEqual([{ status: "empty", error: null }]);
     expect(parts.items[0]?.map((item) => item.status)).toEqual(["skipped", "skipped"]);
-    expect(parts.items[0]?.[0]?.skipReason).toBe("不存在：画面里没有桌面俯视图");
+    expect(parts.items[0]?.[0]?.skipReason).toBe("不存在：画面里没有图案");
     expect(parts.items[0]?.[0]?.libraryAssetId).toBeNull();
   });
 
@@ -361,10 +325,8 @@ describe("提取运行执行器", () => {
     const parts = harness(run());
     const runner = makeRunner(parts, {
       run: async () => ({
-        images: [image("asset-1", "topdown", 1)],
-        failures: [
-          { category: "texture", sourceAssetId: "asset-1", fileName: "a.png", code: "X", message: "y" },
-        ],
+        images: [image("pattern", 1)],
+        failures: [{ category: "texture", code: "X", message: "y" }],
         skipped: [],
       }),
     });
@@ -379,7 +341,7 @@ describe("提取运行执行器", () => {
       replacedStorageKeys: ["library-assets/old-run/0.png", "library-assets/old-run/1.png"],
     });
     const runner = makeRunner(parts, {
-      run: async () => ({ images: [image("asset-1", "topdown", 1)], failures: [], skipped: [] }),
+      run: async () => ({ images: [image("pattern", 1)], failures: [], skipped: [] }),
     });
 
     expect(await runner.runOnce()).toEqual({ ran: true, runId: "run-1", status: "succeeded" });
@@ -391,7 +353,7 @@ describe("提取运行执行器", () => {
   it("没有旧产物被顶掉时不删任何文件", async () => {
     const parts = harness(run());
     const runner = makeRunner(parts, {
-      run: async () => ({ images: [image("asset-1", "topdown", 1)], failures: [], skipped: [] }),
+      run: async () => ({ images: [image("pattern", 1)], failures: [], skipped: [] }),
     });
 
     await runner.runOnce();
@@ -402,7 +364,7 @@ describe("提取运行执行器", () => {
     const parts = harness(run());
     vi.mocked(parts.store.saveAssets).mockRejectedValue(new Error("数据库断了"));
     const runner = makeRunner(parts, {
-      run: async () => ({ images: [image("asset-1", "topdown", 1)], failures: [], skipped: [] }),
+      run: async () => ({ images: [image("pattern", 1)], failures: [], skipped: [] }),
     });
 
     expect(await runner.runOnce()).toEqual({ ran: true, runId: "run-1", status: "failed" });

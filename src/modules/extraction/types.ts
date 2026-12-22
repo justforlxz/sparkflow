@@ -1,6 +1,6 @@
 /**
  * 提取运行与素材库的数据形状，以及提取处理器的契约
- * （docs/prd/12-asset-library.md、docs/adr/0010）。
+ * （docs/prd/12-asset-library.md、docs/adr/0014-两段式提取-融合成平面图再派生.md）。
  *
  * 处理器只做「拿到原图与类别 → 调上游 → 交出图片与失败项」；落盘、写库、状态流转都在
  * `runner.ts` 与 `service.ts` 里。
@@ -22,7 +22,7 @@ export interface SourceImageBytes {
   mimeType: string;
 }
 
-/** 进度：`total` = 原图数 × 类别数，`done` 按完成的项累加。 */
+/** 进度：`total` = 1（融合）+ 启用类别数，`done` 按完成的项累加。 */
 export interface ExtractionProgress {
   done: number;
   total: number;
@@ -37,11 +37,9 @@ export interface CollectionContext {
   assets: readonly SourceAssetRef[];
 }
 
-/** 一项失败（原图 × 类别）的可读原因：整体 partial 时逐项点名。 */
+/** 一项（运行 × 类别）失败的可读原因：整体 partial 时逐项点名。 */
 export interface ExtractionFailure {
   category: string;
-  sourceAssetId: string;
-  fileName: string;
   code: string;
   message: string;
 }
@@ -55,8 +53,7 @@ export interface ExtractedImage {
   width?: number | null;
   height?: number | null;
   category: string;
-  sourceAssetId: string;
-  /** 同一张原图下的序号（从 1 开始），`sort_order` 用它。 */
+  /** 类别内的序号（从 1 开始），`sort_order` 用它。 */
   sortOrder: number;
   /**
    * 产物是否不含上游模型自带的水印（MKACG-1004、MKACG-1008）：
@@ -66,16 +63,18 @@ export interface ExtractedImage {
   watermarkRemoved: boolean;
   /** 没去水印的原因；去掉时是 null。界面据此说明为什么带着水印。 */
   watermarkNote: string | null;
+  /** 四方连续判定：接缝落差比值（ADR 0014 第 2 节）。没判定时为 null。 */
+  seamScore?: number | null;
+  /** 四方连续判定：是否可平铺。没判定时为 null。 */
+  seamPass?: boolean | null;
 }
 
 /** 提取执行上下文：与运行相关的输入全都显式给出，处理器不查别的模块的表。 */
 export interface ExtractionContext {
   runId: string;
   collectionId: string;
-  /** 提取要求 key（faithful / flatten / dereflect），登记在 `image-generation/styles.ts`。 */
-  requirement: string;
   categories: readonly string[];
-  /** 本次参与提取的原图 id，顺序即调用顺序。 */
+  /** 本次参与提取的原图 id，顺序即融合时的调用顺序。 */
   sourceAssetIds: readonly string[];
   extraPrompt: string | null;
   agent: AgentSnapshot;
@@ -85,22 +84,18 @@ export interface ExtractionContext {
   /** 按 id 读一张原图的字节（由 runner 接到资源夹模块）。 */
   readSourceImage(assetId: string): Promise<SourceImageBytes>;
   /**
-   * 写执行进度，同时记下正在处理的那一格（`<sourceAssetId>|<category>`）：
-   * 界面据此把「处理中」与「等待中」分开（MKACG-999）。还没轮到的项与终态都写 null。
+   * 写执行进度，同时记下正在处理的类别：界面据此把「处理中」与「等待中」分开。
+   * 还没轮到的项与终态都写 null。
    */
-  reportProgress(
-    progress: ExtractionProgress,
-    currentItemKey: string | null,
-  ): Promise<void>;
+  reportProgress(progress: ExtractionProgress, currentCategory: string | null): Promise<void>;
 }
 
 /**
- * 一项被视觉判定为「不存在」（原图 × 类别，ADR 0011 第 2 条）：
+ * 一项被视觉判定为「不存在」（运行 × 类别，ADR 0014 第 2 节）：
  * 不发起图生图，`reason` 保存模型原话（判定依据，AC-LIB-11）。
  */
 export interface ExtractionSkip {
   category: string;
-  sourceAssetId: string;
   reason: string;
 }
 
@@ -127,29 +122,33 @@ export interface ExtractionRunRecord {
   id: string;
   collectionId: string;
   status: ExtractionStatus;
-  requirement: string;
   categories: string[];
   sourceAssetIds: string[];
+  /** 融合产出的平面图的 storage_key；融合还没完成或失败时为 null。 */
+  flatImageKey: string | null;
   progress: ExtractionProgress | null;
   error: ExtractionErrorRecord | null;
   extraPrompt: string | null;
-  /** 正在处理的那一格（`<sourceAssetId>|<category>`）；没在跑或运行已进终态时为 null。 */
-  currentItemKey: string | null;
+  /** 正在处理的类别；没在跑或运行已进终态时为 null。 */
+  currentCategory: string | null;
   createdAt: Date;
   finishedAt: Date | null;
 }
 
 /**
- * 一条提取条目（原图 × 类别）的落库形状（ADR 0011 第 3 条）。
+ * 一条提取条目（运行 × 类别）的落库形状（ADR 0014 第 2 节）。
  * 三种结局共用一行：`libraryAssetId` 只在 `succeeded` 时有值，`skipReason` 只在 `skipped` 时有值。
  */
 export interface ExtractionItemInput {
-  sourceAssetId: string;
   category: string;
   status: ExtractionItemStatus;
   libraryAssetId: string | null;
   skipReason: string | null;
   error: FailureRecord | null;
+  /** 四方连续判定：接缝落差比值。没判定时为 null。 */
+  seamScore: number | null;
+  /** 四方连续判定：是否可平铺。没判定时为 null。 */
+  seamPass: boolean | null;
 }
 
 export interface ExtractionItemRecord extends ExtractionItemInput {
@@ -165,19 +164,21 @@ export interface LibraryAssetInput {
   width: number | null;
   height: number | null;
   category: string;
-  sourceAssetId: string;
   sortOrder: number;
   /** 是否已经去掉上游水印（MKACG-1004）。 */
   watermarkRemoved: boolean;
   /** 没去水印的原因；去掉时是 null。 */
   watermarkNote: string | null;
+  /** 四方连续判定：接缝落差比值。没判定时为 null。 */
+  seamScore: number | null;
+  /** 四方连续判定：是否可平铺。没判定时为 null。 */
+  seamPass: boolean | null;
 }
 
 export interface LibraryAssetRecord {
   id: string;
   collectionId: string;
   extractionRunId: string;
-  sourceAssetId: string;
   category: string;
   storageKey: string;
   fileName: string;
@@ -189,5 +190,9 @@ export interface LibraryAssetRecord {
   watermarkRemoved: boolean;
   /** 没去水印的原因；去掉时是 null。 */
   watermarkNote: string | null;
+  /** 四方连续判定：接缝落差比值。没判定时为 null。 */
+  seamScore: number | null;
+  /** 四方连续判定：是否可平铺。没判定时为 null。 */
+  seamPass: boolean | null;
   createdAt: Date;
 }

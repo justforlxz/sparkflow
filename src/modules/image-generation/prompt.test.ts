@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_DEFAULTS } from "@/modules/agent-config/defaults";
 import type { AgentSnapshot } from "@/modules/agent-config/snapshot";
-import { SELECTABLE_CATEGORIES } from "@/modules/extraction/categories";
-import { EXTRACT_REQUIREMENTS, findExtractRequirement } from "./styles";
+import { EXTRACTION_CATEGORIES } from "@/modules/extraction/categories";
 import { buildImagePrompt, describeCategory } from "./prompt";
 
 /** 图片 Agent 的默认快照：提示词里的 role / systemPrompt / outputRequirements 取自默认文案。 */
@@ -28,14 +27,14 @@ const GEOMETRY_PHRASES = [
   "no shadows",
 ] as const;
 
-function prompt(category: string, extractRequirement = "faithful", material: string | null = null) {
-  return buildImagePrompt({ agents: AGENT, category, extractRequirement, material, extraPrompt: null });
+function prompt(category: string, material: string | null = null) {
+  return buildImagePrompt({ agents: AGENT, category, material, extraPrompt: null });
 }
 
-/** 提取提示词拼装（docs/prd/05 SHOULD、MKACG-1000）。 */
+/** 提取提示词拼装（docs/prd/05 SHOULD、MKACG-1000、ADR 0014 第 2 节）。 */
 describe("提取提示词拼装", () => {
-  it("AC-PROMPT-1 三类提示词都含五组可判定的几何词，且不含「铺满画面」", () => {
-    for (const definition of SELECTABLE_CATEGORIES) {
+  it("AC-PROMPT-1 两类提示词都含五组可判定的几何词，且不含「铺满画面」", () => {
+    for (const definition of EXTRACTION_CATEGORIES) {
       const text = prompt(definition.value);
       for (const phrase of GEOMETRY_PHRASES) {
         expect(text, `${definition.value} 的提示词缺少「${phrase}」`).toContain(phrase);
@@ -44,36 +43,25 @@ describe("提取提示词拼装", () => {
     }
   });
 
-  it("AC-PROMPT-1 三种提取要求的提示词都不含「铺满画面」", () => {
-    // 提取要求也是提示词的一段：`flatten` 曾经写「让纹理均匀铺满画面」，等于命令模型拉伸。
-    for (const requirement of EXTRACT_REQUIREMENTS) {
-      for (const definition of SELECTABLE_CATEGORIES) {
-        const text = prompt(definition.value, requirement.value);
-        expect(text, `${definition.value} × ${requirement.value}`).not.toContain("铺满画面");
-        expect(text).toContain(findExtractRequirement(requirement.value)?.description ?? "");
-      }
-    }
-  });
-
-  it("AC-PROMPT-2 形象设计的提示词带正面平视、保持长宽比、不拉伸", () => {
-    const text = prompt("graphic");
-    expect(text).toContain("形象设计——");
-    expect(text).toContain(describeCategory("graphic"));
+  it("AC-PROMPT-2 图案的提示词带正面平视、保持长宽比、不拉伸", () => {
+    const text = prompt("pattern");
+    expect(text).toContain("图案——");
+    expect(text).toContain(describeCategory("pattern"));
     expect(text).toContain("正面平视");
     expect(text).toContain("长宽比");
     expect(text).toContain("不拉伸");
   });
 
-  it("AC-PROMPT-3 有材质描述时拼成 `Material:` 段，并排在提取要求之前", () => {
-    const text = prompt("topdown", "faithful", "深灰色织物，表面有细密斜纹");
+  it("AC-PROMPT-3 有材质描述时拼成 `Material:` 段，并排在输出要求之前", () => {
+    const text = prompt("pattern", "深灰色织物，表面有细密斜纹");
 
     expect(text).toContain("Material: 深灰色织物，表面有细密斜纹");
-    expect(text.indexOf("Material: ")).toBeLessThan(text.indexOf("提取要求："));
+    expect(text.indexOf("Material: ")).toBeLessThan(text.indexOf("输出要求："));
   });
 
   it("AC-PROMPT-3 没有材质描述时整段跳过，不留空标题", () => {
     for (const material of [null, "", "   "]) {
-      const text = prompt("topdown", "faithful", material);
+      const text = prompt("pattern", material);
       expect(text).not.toContain("Material:");
     }
   });
@@ -81,14 +69,17 @@ describe("提取提示词拼装", () => {
   it("空字段整段跳过：补充要求为空时不留「补充要求：」标题", () => {
     const text = buildImagePrompt({
       agents: AGENT,
-      category: "topdown",
-      extractRequirement: "faithful",
+      category: "pattern",
       material: null,
       extraPrompt: "   ",
     });
 
     expect(text).not.toContain("补充要求：");
     expect(text).toContain("输出要求：");
+  });
+
+  it("提示词里不再有「提取要求」段（ADR 0014 第 4 节：新流程没有这个选择项）", () => {
+    expect(prompt("pattern")).not.toContain("提取要求：");
   });
 
   it("认不出的类别 key 原样交给模型，不编造描述", () => {

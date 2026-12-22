@@ -58,18 +58,20 @@ export async function writeLibraryImages(
         : await readImageDimensions(image.bytes);
     stored.push({
       storageKey,
-      // 展示文件名与 sort_order 取同一个值：同一张原图下的多个类别不会错位。
+      // 展示文件名与 sort_order 取同一个值：同一次运行下的多个类别不会错位。
       fileName: image.fileName?.trim() || `${sortOrder}.${path.extname(storageKey).slice(1)}`,
       mimeType: image.mimeType,
       // 素材库记录产物的**实际**尺寸（MUST 2d）：上游没给就当场从字节里读，不写 null。
       width: dimensions.width,
       height: dimensions.height,
       category: image.category,
-      sourceAssetId: image.sourceAssetId,
       sortOrder,
       // 去水印的结局原样落库：界面据此标「含水印」并说明原因（MKACG-1004）。
       watermarkRemoved: image.watermarkRemoved,
       watermarkNote: image.watermarkNote,
+      // 四方连续判定结果随产物一起落库（ADR 0014 第 2 节）；没判定时为空。
+      seamScore: image.seamScore ?? null,
+      seamPass: image.seamPass ?? null,
     });
   }
 

@@ -1,20 +1,24 @@
 /**
- * 提取处理器（docs/prd/12 MUST 2、MUST 2b / 2c / 2d、ADR 0011）：
- * 勾选的原图 × 选中的类别，逐项**先判定再提取**。
+ * 提取处理器（docs/prd/12 MUST 2、MUST 2b / 2c / 2d、ADR 0014 第 2 节）：
+ * 选中的原图 × 选中的类别，逐类**先判定再提取**。
  *
  * 边界：
- * 1. 提取粒度 = 原图 × 类别：N 张原图、M 个类别 → 最多 N×M 个条目，`progress.total` 就是 N×M；
- * 2. **两段式**：每个条目先调视觉模型判定「这张图里有没有这个目标」，判定不存在就记 `skipped`
+ * 1. 提取粒度 = 运行 × 类别：一次运行最多产出「1 张平面图 + 每个类别一张产物」，
+ *    `progress.total` 就是「1 + 类别数」；
+ * 2. **两段式**：每个类别先调视觉模型判定「这张图里有没有这个目标」，判定不存在就记 `skipped`
  *    并保存模型原话，**不发起图生图**（MUST NOT 跳过判定直接提取，会产生幻觉素材）；
  * 3. 单项失败不丢弃其它项：有产出的照常交出，失败项连同原因一起交出去（整体记 partial）；
  * 4. `model` 只取自 Agent 快照；快照里没有就省略，不自造模型名；
- * 5. 输出比例跟随原图（`deriveExtractionSize`），不再固定 1024×1536；
+ * 5. 输出比例跟随参考图（`deriveExtractionSize`），不再固定 1024×1536；
  * 6. 图生图前先向视觉模型要一句材质描述，作为 `Material:` 段拼进提示词；拿不到就跳过该段、
  *    **不阻断**提取（MKACG-1000、AC-PROMPT-3）；
  * 7. 落盘与写库不在这里（提取模块的 runner 负责），本文件只交图片、跳过项与失败清单；
  * 8. 新通道（REST + `watermark:false`）出图本身不带水印，**不再做裁切后处理**（MKACG-1008
  *    AC-REST-3）：那一步会无条件裁掉底部 10% 再用采样色补回，属真实内容损失。
  *    `watermark.ts` 与它的安全检测保留为兜底，只在单测显式注入时才执行。
+ *
+ * 融合（把多张原图合成一张平面图）由 MKACG-1051 实现；本文件当前用**本次运行的第一张原图**
+ * 作为重绘参考。
  */
 import { logger } from "@/lib/logger";
 import { StageError } from "@/lib/job-failure";
@@ -28,7 +32,6 @@ import { resolveImageGenerator, resolveVisionAnalyzer } from "./service";
 import { buildExistencePrompt, deriveExtractionSize, parseExistenceVerdict } from "./vision-judgment";
 import { WATERMARK_NOTES, type WatermarkRemovalResult } from "./watermark";
 import { IMAGE_ERROR_CODES } from "./adapters/types";
-import { extractionItemKey } from "@/modules/extraction/item-key";
 import { EXTRACTION_ERROR_CODES, LIBRARY_COPY } from "@/modules/extraction/constants";
 import type {
   ExtractedImage,
@@ -66,21 +69,11 @@ function errorCodeOf(error: unknown): string {
 }
 
 /**
- * 下一格（原图 × 类别）的键：同一张原图的下一个类别，否则下一张原图的第一个类别。
- * 全部轮完时返回 null（调用方会把「正在处理」留在最后一格，运行进终态时由终态写入清空）。
+ * 下一个类别：全部轮完时返回 null（调用方会把「正在处理」留在最后一格，
+ * 运行进终态时由终态写入清空）。
  */
-function nextItemKey(
-  assets: readonly SourceAssetRef[],
-  categories: readonly string[],
-  assetIndex: number,
-  categoryIndex: number,
-): string | null {
-  const category = categories[categoryIndex + 1];
-  if (category !== undefined) {
-    return extractionItemKey(assets[assetIndex].id, category);
-  }
-  const nextAsset = assets[assetIndex + 1];
-  return nextAsset ? extractionItemKey(nextAsset.id, categories[0] ?? "") : null;
+function nextCategory(categories: readonly string[], index: number): string | null {
+  return categories[index + 1] ?? null;
 }
 
 /** 按勾选顺序取原图：只处理本次运行勾选的，不处理整个资源夹。 */
@@ -89,7 +82,7 @@ function selectedAssets(context: ExtractionContext): SourceAssetRef[] {
   const selected: SourceAssetRef[] = [];
   for (const assetId of context.sourceAssetIds) {
     const asset = byId.get(assetId);
-    // 原图在运行排队期间被解除关联：跳过这一项，不编造占位素材。
+    // 原图在运行排队期间被解除关联：跳过这一张，不编造占位素材。
     if (asset) selected.push(asset);
   }
   return selected;
@@ -99,7 +92,7 @@ function selectedAssets(context: ExtractionContext): SourceAssetRef[] {
  * 第一段：问视觉模型「这张图里有没有这个目标」。
  *
  * 没有理解网关、上游报错、回复里没有「存在 / 不存在」的结论，都按失败处理 ——
- * 猜一个结论的代价是产出一张不存在的图案，比失败更糟（ADR 0011 第 2 条）。
+ * 猜一个结论的代价是产出一张不存在的图案，比失败更糟（ADR 0014 第 2 节）。
  */
 async function judgeExistence(
   vision: VisionAnalyzer | null,
@@ -158,7 +151,7 @@ async function describeMaterial(
     );
     return parseMaterialDescription(text);
   } catch (error) {
-    // 只记「哪一张、哪个类别、什么原因」，绝不记 base64 与密钥（docs/prd/05 MUST 9）。
+    // 只记「哪个类别、什么原因」，绝不记 base64 与密钥（docs/prd/05 MUST 9）。
     logger.warn("材质描述没拿到，跳过该段", {
       category,
       reason: error instanceof Error ? error.message : String(error),
@@ -182,12 +175,12 @@ interface WatermarkOutcome {
  * - 安全检测拒绝（主体已进入底部条带）：保留原图，带上原因（AC-WM-3）；
  * - 后处理抛错（解码失败、格式不受支持）：保留原图，带上原因并记 warn（AC-WM-4）。
  *
- * 只记「哪一张、哪个类别、什么原因」，绝不记图片字节与密钥（docs/prd/05 MUST 9）。
+ * 只记「哪个类别、什么原因」，绝不记图片字节与密钥（docs/prd/05 MUST 9）。
  */
 async function removeWatermark(
   bytes: Buffer,
   remove: (source: Buffer) => Promise<WatermarkRemovalResult>,
-  item: { sourceAssetId: string; category: string },
+  item: { category: string },
 ): Promise<WatermarkOutcome> {
   try {
     const result = await remove(bytes);
@@ -205,15 +198,15 @@ async function removeWatermark(
   }
 }
 
-/** 一张原图准备好的一次性输入：压缩后的 `data:` URL 与按长宽比推导的输出尺寸，同一张原图的多个类别共用。 */
+/** 本次运行的重绘参考：压缩后的 `data:` URL 与按长宽比推导的输出尺寸，各分类共用。 */
 interface PreparedSource {
   /** 传给上游的 `data:` URL。 */
   image: string;
-  /** 上游输出尺寸（`1536x1024`），按这张图的真实长宽比推导。 */
+  /** 上游输出尺寸（`1536x1024`），按参考图的真实长宽比推导。 */
   size: string;
 }
 
-/** 压缩一张原图并推导上游输出尺寸。 */
+/** 压缩一张参考图并推导上游输出尺寸。 */
 async function prepareSource(
   bytes: Buffer,
   compress: (source: Buffer) => Promise<string>,
@@ -222,9 +215,10 @@ async function prepareSource(
   const [dimensions, image] = await Promise.all([readSize(bytes), compress(bytes)]);
   return { image, size: deriveExtractionSize(dimensions.width, dimensions.height) };
 }
+
 /**
- * 逐项提取：外层按原图、内层按类别，每次只带那一张原图与那个类别的目标。
- * 每处理完一项写一次进度，界面据此显示「正在提取 第 k/N 项」。
+ * 逐类提取：每个类别只带一个目标，处理完一项写一次进度，
+ * 界面据此显示「正在提取 第 k/N 项」。
  */
 export async function extractImages(
   context: ExtractionContext,
@@ -249,124 +243,93 @@ export async function extractImages(
   // 裁切后处理默认关掉：REST + watermark:false 的产物本身没有水印（MKACG-1008 AC-REST-3）。
   const watermark = deps.watermark ?? null;
   const model = context.agent.modelId ?? null;
-  const total = assets.length * categories.length;
+  // 融合一项 + 派生各项（ADR 0014 第 2 节）：融合由 MKACG-1051 实现，
+  // 本文件只推进派生各项，`done` 从 0 起算。
+  const total = 1 + categories.length;
 
   const images: ExtractedImage[] = [];
   const failures: ExtractionFailure[] = [];
   const skipped: ExtractionSkip[] = [];
   let done = 0;
 
-  // 第一格已经开始：界面据此把这一格显示成「处理中」，同一次运行里其余格子显示「等待中」（MKACG-999）。
-  await context.reportProgress({ done, total }, extractionItemKey(assets[0].id, categories[0] ?? ""));
+  // 参考图只准备一次：融合还没实现，本次用第一张原图作为重绘参考（MKACG-1051 会换成平面图）。
+  const prepared = await prepareSource(
+    (await context.readSourceImage(assets[0].id)).bytes,
+    compress,
+    readSize,
+  );
 
-  for (const [offset, asset] of assets.entries()) {
-    // 原图每张只准备一次：同一张原图的多个类别共用压缩结果与尺寸。
-    let prepared: PreparedSource | null = null;
-    let prepareError: unknown = null;
-    try {
-      prepared = await prepareSource(
-        (await context.readSourceImage(asset.id)).bytes,
-        compress,
-        readSize,
-      );
-    } catch (error) {
-      prepareError = error;
+  // 第一格已经开始：界面据此把这一格显示成「处理中」，同一次运行里其余格子显示「等待中」。
+  await context.reportProgress({ done, total }, categories[0] ?? null);
+
+  for (const [index, category] of categories.entries()) {
+    // 运行被中止（超时、服务停止）时不再继续下一项：否则要等 N 次上游超时。
+    if (context.signal.aborted) {
+      throw new StageError(EXTRACTION_ERROR_CODES.timeout, "提取已中止，停止继续调用");
     }
 
-    for (const [categoryIndex, category] of categories.entries()) {
-      // 运行被中止（超时、服务停止）时不再继续下一项：否则要等 N×M 次上游超时。
+    try {
+      // 第一段：判定目标是否存在。不存在就记 skipped，不消耗生图调用（MUST 2b、AC-LIB-11）。
+      const verdict = await judgeExistence(vision, prepared.image, category, context.signal);
+      if (!verdict.exists) {
+        skipped.push({ category, reason: verdict.reason });
+      } else {
+        // 图生图之前先要一句材质描述，拿不到就跳过该段，不阻断（AC-PROMPT-3）。
+        const material = await describeMaterial(vision, prepared.image, category, context.signal);
+        // 第二段：判定存在才发起图生图，提示词按该类别描述拼装。
+        const prompt = buildImagePrompt({
+          agents: context.agent,
+          category,
+          material,
+          extraPrompt: context.extraPrompt,
+        });
+        const generated = await generator.generate(
+          { prompt, image: prepared.image, size: prepared.size, model },
+          { signal: context.signal },
+        );
+
+        const first = generated[0];
+        if (!first) {
+          throw new StageError(
+            IMAGE_ERROR_CODES.rejected,
+            `上游没有返回「${category}」的提取图`,
+          );
+        }
+        // 产物本身没有水印（REST + watermark:false），默认原样入库；
+        // 只有单测显式注入后处理时才走裁切（AC-REST-3、AC-WM-3、AC-WM-4）。
+        const removal: WatermarkOutcome = watermark
+          ? await removeWatermark(first.bytes, watermark, { category })
+          : { bytes: first.bytes, removed: true, note: null };
+
+        images.push({
+          ...first,
+          bytes: removal.bytes,
+          watermarkRemoved: removal.removed,
+          watermarkNote: removal.note,
+          category,
+          sortOrder: index + 1,
+        });
+      }
+    } catch (error) {
       if (context.signal.aborted) {
         throw new StageError(EXTRACTION_ERROR_CODES.timeout, "提取已中止，停止继续调用");
       }
-
-      try {
-        if (prepareError) throw prepareError;
-        if (!prepared) {
-          throw new StageError(
-            EXTRACTION_ERROR_CODES.jobFailed,
-            `读不到原图「${asset.fileName}」的字节`,
-          );
-        }
-
-        // 第一段：判定目标是否存在。不存在就记 skipped，不消耗生图调用（MUST 2b、AC-LIB-11）。
-        const verdict = await judgeExistence(vision, prepared.image, category, context.signal);
-        if (!verdict.exists) {
-          skipped.push({
-            category,
-            sourceAssetId: asset.id,
-            reason: verdict.reason,
-          });
-        } else {
-          // 图生图之前先要一句材质描述，拿不到就跳过该段，不阻断（AC-PROMPT-3）。
-          const material = await describeMaterial(vision, prepared.image, category, context.signal);
-          // 第二段：判定存在才发起图生图，提示词按该类别描述拼装。
-          const prompt = buildImagePrompt({
-            agents: context.agent,
-            category,
-            extractRequirement: context.requirement,
-            material,
-            extraPrompt: context.extraPrompt,
-          });
-          const generated = await generator.generate(
-            { prompt, image: prepared.image, size: prepared.size, model },
-            { signal: context.signal },
-          );
-
-          const first = generated[0];
-          if (!first) {
-            throw new StageError(
-              IMAGE_ERROR_CODES.rejected,
-              `上游没有返回原图「${asset.fileName}」的提取图`,
-            );
-          }
-          // 产物本身没有水印（REST + watermark:false），默认原样入库；
-          // 只有单测显式注入后处理时才走裁切（AC-REST-3、AC-WM-3、AC-WM-4）。
-          const removal: WatermarkOutcome = watermark
-            ? await removeWatermark(first.bytes, watermark, { sourceAssetId: asset.id, category })
-            : { bytes: first.bytes, removed: true, note: null };
-
-          images.push({
-            ...first,
-            bytes: removal.bytes,
-            watermarkRemoved: removal.removed,
-            watermarkNote: removal.note,
-            category,
-            sourceAssetId: asset.id,
-            sortOrder: offset + 1,
-          });
-        }
-      } catch (error) {
-        if (context.signal.aborted) {
-          throw new StageError(EXTRACTION_ERROR_CODES.timeout, "提取已中止，停止继续调用");
-        }
-        const code = errorCodeOf(error);
-        const message = describeStageFailure(error);
-        failures.push({
-          category,
-          sourceAssetId: asset.id,
-          fileName: asset.fileName,
-          code,
-          message,
-        });
-        // 上游原文已在适配器记过日志；这里补「哪一张、哪个类别、哪个码」，
-        // 绝不记 base64 与密钥（docs/prd/05 MUST 9）。
-        logger.warn("单项提取失败", {
-          sourceAssetId: asset.id,
-          category,
-          code,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      }
-
-      done += 1;
-      // 一项做完就写进度，并把「正在处理」指向下一格：界面上的「处理中」随之换位（AC-PROG-2）。
-      // 最后一格做完后仍指向它，直到运行进终态时清空 —— 运行期间始终恰好一格「处理中」。
-      await context.reportProgress(
-        { done, total },
-        nextItemKey(assets, categories, offset, categoryIndex) ??
-          extractionItemKey(asset.id, category),
-      );
+      const code = errorCodeOf(error);
+      const message = describeStageFailure(error);
+      failures.push({ category, code, message });
+      // 上游原文已在适配器记过日志；这里补「哪个类别、哪个码」，
+      // 绝不记 base64 与密钥（docs/prd/05 MUST 9）。
+      logger.warn("单项提取失败", {
+        category,
+        code,
+        reason: error instanceof Error ? error.message : String(error),
+      });
     }
+
+    done += 1;
+    // 一项做完就写进度，并把「正在处理」指向下一格：界面上的「处理中」随之换位（AC-PROG-2）。
+    // 最后一格做完后仍指向它，直到运行进终态时清空 —— 运行期间始终恰好一格「处理中」。
+    await context.reportProgress({ done, total }, nextCategory(categories, index) ?? category);
   }
 
   logger.info("提取调用完成", {

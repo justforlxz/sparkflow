@@ -5,7 +5,7 @@
  * 而这个结论要能在合并前被自动拦住。
  *
  * 核心是纯函数 `evaluateSeam(pixels, …)`，不依赖 sharp，可以直接用构造出的像素做单测。
- * 读文件的薄封装 `evaluateSeamOfFile` 才用到 sharp。
+ * 解码那一层（`evaluateSeamOfFile` / `evaluateSeamOfBuffer`）才用到 sharp。
  */
 
 import sharp from "sharp";
@@ -106,18 +106,29 @@ export function evaluateSeam(pixels: RawPixels): SeamResult {
   return { score, pass: ratio <= SEAM_THRESHOLD };
 }
 
-/** 从图片文件字节判定；缩放上限 512 只为控制计算量，不影响接缝性质。 */
-export async function evaluateSeamOfFile(filePath: string): Promise<SeamResult> {
-  const { data, info } = await sharp(filePath)
-    .resize(512, 512, { fit: "inside", withoutEnlargement: true })
+/** 判定前的解码上限（像素）：缩放只为控制计算量，不影响接缝性质。 */
+const SEAM_DECODE_EDGE = 512;
+
+/** 把任意图片（路径或字节）解成判定用的像素。 */
+async function decodeSeamPixels(source: Buffer | string): Promise<RawPixels> {
+  const { data, info } = await sharp(source)
+    .resize(SEAM_DECODE_EDGE, SEAM_DECODE_EDGE, { fit: "inside", withoutEnlargement: true })
     .removeAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
 
-  return evaluateSeam({
-    data,
-    width: info.width,
-    height: info.height,
-    channels: info.channels,
-  });
+  return { data, width: info.width, height: info.height, channels: info.channels };
+}
+
+/** 从图片文件判定。 */
+export async function evaluateSeamOfFile(filePath: string): Promise<SeamResult> {
+  return evaluateSeam(await decodeSeamPixels(filePath));
+}
+
+/**
+ * 从内存里的图片字节判定：派生阶段的产物还没落盘，只能读字节（AC-14-7.6）。
+ * 与 `evaluateSeamOfFile` 共用同一条解码路径与同一个纯函数，判定口径只有一份。
+ */
+export async function evaluateSeamOfBuffer(bytes: Buffer): Promise<SeamResult> {
+  return evaluateSeam(await decodeSeamPixels(bytes));
 }

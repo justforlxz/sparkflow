@@ -6,6 +6,7 @@ import type {
   ExtractionProgress,
   SourceAssetRef,
 } from "@/modules/extraction/types";
+import type { SeamResult } from "@/modules/extraction/seamless";
 import { findCategory } from "@/modules/extraction/categories";
 import type { VisionAnalyzer } from "@/modules/gateway/vision";
 import { StageError } from "@/lib/job-failure";
@@ -35,6 +36,12 @@ const ASSETS: SourceAssetRef[] = [
 
 const ORIGINAL_BYTES = Buffer.from("src");
 
+/**
+ * 融合重绘交回的平面图字节（AC-14-3.3）。
+ * 派生阶段的参考图必须是它，**不是**任何一张原图（AC-14-5.2）—— 两者字节不同，断言才分得开。
+ */
+const FLAT_BYTES = Buffer.from("flat");
+
 /** 假视觉在融合读图时给的描述：固定一句，供断言「重绘的提示词带着它」。 */
 const FUSION_DESCRIPTION = "方形桌垫，深灰底色，中央一只白色卡通猫";
 
@@ -51,7 +58,7 @@ function countingGenerator(failAt?: number): Counted {
       if (failAt !== undefined && calls.length === failAt) {
         throw new StageError("UPSTREAM_REJECTED", "上游不接受这个模型");
       }
-      return [{ bytes: Buffer.from("png"), mimeType: "image/png", width: 1536, height: 1024 }];
+      return [{ bytes: FLAT_BYTES, mimeType: "image/png", width: 1536, height: 1024 }];
     },
   };
 }
@@ -83,6 +90,8 @@ interface CountedVision extends VisionAnalyzer {
   fusionPrompts: string[];
   /** 融合读图给出的描述：固定一句，供断言「重绘按描述来」。 */
   fusionDescription: string;
+  /** 每次调用拿到的参考图：用来断言派生只读平面图（AC-14-5.2）。 */
+  images: string[];
 }
 
 function vision(
@@ -92,12 +101,15 @@ function vision(
   const prompts: string[] = [];
   const materialPrompts: string[] = [];
   const fusionPrompts: string[] = [];
+  const images: string[] = [];
   return {
     prompts,
     materialPrompts,
     fusionPrompts,
+    images,
     fusionDescription: FUSION_DESCRIPTION,
     async analyzeImage(input) {
+      images.push(input.image);
       // 融合第一段（MKACG-1051）：单独记，不占类别判定的序号。
       if (input.prompt.includes(FUSION_DESCRIBE_MARK)) {
         fusionPrompts.push(input.prompt);
@@ -150,7 +162,14 @@ function context(
 
 /** 单测注入：跳过 sharp，直接给出固定的原图尺寸（3:2）。 */
 const readSize = async () => ({ width: 900, height: 600 });
-const compress = async () => "data:image/jpeg;base64,AA==";
+/**
+ * 单测注入：跳过 sharp，把「原图拼图」与「平面图」压成两个不同的 `data:` URL。
+ * 两者必须可区分，否则断言不出派生读的是平面图还是原图（AC-14-5.2）。
+ */
+const SHEET_REFERENCE = "data:image/jpeg;base64,SHEET=";
+const FLAT_REFERENCE = "data:image/jpeg;base64,FLAT=";
+const compress = async (source: Buffer) =>
+  source.equals(FLAT_BYTES) ? FLAT_REFERENCE : SHEET_REFERENCE;
 /** 单测注入：跳过 sharp，把选中的原图直接当成一张拼图交给融合。 */
 const montage = async (_sources: readonly Buffer[]) => Buffer.from("sheet");
 
@@ -163,11 +182,18 @@ const watermark = async (bytes: Buffer) => ({
 });
 
 /**
+ * 单测注入：四方连续判定给一个固定结论。
+ * 判定本身（读真实像素、阈值口径）由 `src/modules/extraction/seamless.test.ts` 锁，
+ * 这里只锁「处理器把产物的字节交给判定、把结论记到产物上」（AC-14-7.6）。
+ */
+const seam = async (): Promise<SeamResult> => ({ score: 0.4, pass: true });
+
+/**
  * 生产默认值：**不注入**去水印后处理 —— 新通道（REST + `watermark:false`）出图本身没有水印，
  * 裁切默认不执行（MKACG-1008 AC-REST-3）。
  */
 function deps(generator: ImageGenerator, absent: readonly string[] = []) {
-  return { generator, vision: vision(absent), compress, readSize, montage };
+  return { generator, vision: vision(absent), compress, readSize, montage, seam };
 }
 
 /** 提取粒度 = 运行 × 类别（ADR 0014 第 2 节、AC-14-5.3、AC-14-5.4）。 */
@@ -233,8 +259,8 @@ describe("提取处理器", () => {
     expect(prompt).toContain(findCategory("pattern")?.promptDescription);
     expect(prompt).not.toContain(findCategory("pattern")?.description);
     expect(prompt).toContain("补充要求：mock:强调耐用");
-    // 派生阶段的重绘参考仍是第一张原图（换成平面图属 MKACG-1052）。
-    expect(derivation?.image).toBe("data:image/jpeg;base64,AA==");
+    // 派生阶段的重绘参考是融合出来的平面图，不是任何一张原图（AC-14-5.2）。
+    expect(derivation?.image).toBe(FLAT_REFERENCE);
   });
 
   it("尺寸按原图长宽比推导：3:2 原图请求 1536x1024（AC-LIB-13）", async () => {
@@ -393,7 +419,7 @@ describe("提取处理器", () => {
       async generate(input) {
         await generator.generate(input);
         controller.abort();
-        return [{ bytes: Buffer.from("png"), mimeType: "image/png" }];
+        return [{ bytes: FLAT_BYTES, mimeType: "image/png" }];
       },
     };
 
@@ -467,7 +493,7 @@ describe("融合先于派生（AC-14-3、AC-14-4）", () => {
     const outcome = await extractImages(context(["pattern"]), deps(countingGenerator()));
 
     expect(outcome.flatImage.mimeType.startsWith("image/")).toBe(true);
-    expect(outcome.flatImage.bytes.equals(Buffer.from("png"))).toBe(true);
+    expect(outcome.flatImage.bytes.equals(FLAT_BYTES)).toBe(true);
     expect(outcome.flatImage).toMatchObject({ width: 1536, height: 1024 });
   });
 
@@ -529,6 +555,111 @@ describe("融合先于派生（AC-14-3、AC-14-4）", () => {
 });
 
 /**
+ * 第二段：派生（MKACG-1052、ADR 0014 第 2 节）—— 从平面图派生 `pattern` / `texture`。
+ *
+ * 这一组锁三件事：
+ * 1. 派生的**输入是平面图**（AC-14-5.2），判定、材质描述与重绘都只认它；
+ * 2. 视觉判定为不存在时该类**不发起图生图**（AC-14-6.1）；
+ * 3. 每张产物都要做**四方连续判定**，结论随产物交回（AC-14-7.6），判定失败不丢产物（AC-14-8.1）。
+ */
+describe("派生链路（AC-14-5.2、AC-14-6.1、AC-14-7.6、AC-14-8.1、AC-14-9.1）", () => {
+  it("AC-14-5.2 派生调图生图传的是平面图，不是任何一张原图", async () => {
+    const generator = countingGenerator();
+    const judge = vision();
+
+    await extractImages(context(["pattern", "texture"]), {
+      generator,
+      vision: judge,
+      compress,
+      readSize,
+      montage,
+      seam,
+    });
+
+    // 融合那 1 次重绘的参考是原图拼图；派生的 2 次重绘的参考都是平面图。
+    expect(fusionCalls(generator).map((call) => call.image)).toEqual([SHEET_REFERENCE]);
+    expect(derivationCalls(generator).map((call) => call.image)).toEqual([
+      FLAT_REFERENCE,
+      FLAT_REFERENCE,
+    ]);
+    // 平面图与任何一张原图都不同：上面的断言不可能是「碰巧相等」。
+    expect(FLAT_REFERENCE).not.toBe(SHEET_REFERENCE);
+    // 判定与材质描述同样只读平面图（"这张平面图上有没有…" 问的就是它）：
+    // 融合读图看的是拼图，之后两个类别各两次调用（判定 + 材质描述）都只看平面图。
+    expect(judge.images).toEqual([
+      SHEET_REFERENCE,
+      FLAT_REFERENCE,
+      FLAT_REFERENCE,
+      FLAT_REFERENCE,
+      FLAT_REFERENCE,
+    ]);
+  });
+
+  it("AC-14-6.1 判定为不存在的类别一次图生图都不发起，存在的照常出图", async () => {
+    const generator = countingGenerator();
+    const judge = vision(["texture"]);
+
+    const outcome = await extractImages(context(["pattern", "texture"]), {
+      generator,
+      vision: judge,
+      compress,
+      readSize,
+      montage,
+      seam,
+    });
+
+    // 两个类别各判定一次，但只有判定存在的 pattern 发起派生重绘（融合那 1 次不算）。
+    expect(judge.prompts).toHaveLength(2);
+    expect(derivationCalls(generator)).toHaveLength(1);
+    expect(outcome.images.map((image) => image.category)).toEqual(["pattern"]);
+    expect(outcome.skipped.map((skip) => skip.category)).toEqual(["texture"]);
+  });
+
+  it("AC-14-9.1 只重跑 pattern：图生图只调用一次", async () => {
+    const generator = countingGenerator();
+
+    const outcome = await extractImages(context(["pattern"]), deps(generator));
+
+    expect(derivationCalls(generator)).toHaveLength(1);
+    expect(outcome.images.map((image) => image.category)).toEqual(["pattern"]);
+  });
+
+  it("AC-14-7.6 四方连续判定读产物本身的字节，结论随产物交回", async () => {
+    const generator = countingGenerator();
+    const evaluated: Buffer[] = [];
+
+    const outcome = await extractImages(context(["pattern", "texture"]), {
+      ...deps(generator),
+      seam: async (bytes) => {
+        evaluated.push(bytes);
+        return { score: 7.5, pass: false };
+      },
+    });
+
+    // 每张产物判定一次，判定拿到的就是产物要落盘的字节。
+    expect(evaluated).toHaveLength(2);
+    for (const bytes of evaluated) expect(bytes.equals(FLAT_BYTES)).toBe(true);
+    for (const image of outcome.images) {
+      expect(image).toMatchObject({ seamScore: 7.5, seamPass: false });
+    }
+  });
+
+  it("AC-14-8.1 判定失败不丢产物：产物照常交回，只是没有判定结论", async () => {
+    const outcome = await extractImages(context(["pattern"]), {
+      ...deps(countingGenerator()),
+      seam: async () => {
+        throw new Error("输入缓冲区不是受支持的图片");
+      },
+    });
+
+    // 产物已经生成、能下载：不能因为判定没跑成就把它丢掉。
+    expect(outcome.failures).toEqual([]);
+    expect(outcome.images).toHaveLength(1);
+    expect(outcome.images[0]).toMatchObject({ seamScore: null, seamPass: null });
+  });
+});
+
+/**
  * 去水印后处理（MKACG-1004、MKACG-1008）：**注入时才执行**，三种结局都不阻断提取。
  * 后处理本身的行为由 `watermark.test.ts` 覆盖；这里只锁处理器怎么用它、怎么标注素材。
  */
@@ -540,7 +671,7 @@ describe("去水印后处理（MKACG-1004、MKACG-1008）", () => {
     expect(plain.images).toHaveLength(1);
     for (const image of plain.images) {
       // 字节没有被裁过、也没有被补边：与适配器交出的字节一致。
-      expect(image.bytes.equals(Buffer.from("png"))).toBe(true);
+      expect(image.bytes.equals(FLAT_BYTES)).toBe(true);
       expect(image.watermarkRemoved).toBe(true);
       expect(image.watermarkNote).toBeNull();
     }
@@ -565,7 +696,7 @@ describe("去水印后处理（MKACG-1004、MKACG-1008）", () => {
       expect(image.watermarkRemoved).toBe(false);
       expect(image.watermarkNote).toBe(reason);
       // 产物仍是上游给的原图：没有被换成处理后的字节。
-      expect(image.bytes.equals(Buffer.from("png"))).toBe(true);
+      expect(image.bytes.equals(FLAT_BYTES)).toBe(true);
     }
   });
 
@@ -583,7 +714,7 @@ describe("去水印后处理（MKACG-1004、MKACG-1008）", () => {
       expect(image.watermarkRemoved).toBe(false);
       expect(image.watermarkNote).toContain("未去水印");
       expect(image.watermarkNote).toContain("后处理失败");
-      expect(image.bytes.equals(Buffer.from("png"))).toBe(true);
+      expect(image.bytes.equals(FLAT_BYTES)).toBe(true);
     }
   });
 

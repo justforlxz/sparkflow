@@ -10,9 +10,9 @@ import { extractionItemKey } from "@/modules/extraction/item-key";
 import type { ResultCardView, ResultCellRetry, ResultCellState } from "@/modules/extraction/results";
 
 /**
- * 中栏「处理结果」（MKACG-974 范围 5、AC-UI-8、AC-UI-9）：一张原图一张卡。
+ * 中栏「处理结果」（AC-14-5.5）：一次提取一张卡。
  *
- * 卡头是原图缩略图、文件名、三个状态圆点、`已完成/总数` 与「重跑」；卡内并排三类产出：
+ * 卡头是本次运行用到的原图缩略图、两个状态圆点、`已完成/总数` 与「重跑」；卡内并排两类产出：
  * 完成=缩略图（点开看大图）、不存在=灰底与原因、失败=红框、原因与「重试」；
  * 运行中：处理中=扫光 + 该格原图的模糊底色，等待中=同样的模糊底色但没有扫光（MKACG-999）。
  *
@@ -36,7 +36,7 @@ export interface ResultSelectionProps {
 
 export interface ResultCardsProps {
   cards: ResultCardView[];
-  /** 刚刚点了「重试」的格子（`<原图id>|<类别>`）：这些格子显示「重试中」而不是「提取中」。 */
+  /** 刚刚点了「重试」的格子（`<运行id>|<类别>`）：这些格子显示「重试中」而不是「提取中」。 */
   retrying: ReadonlySet<string>;
   onRetry(retry: ResultCellRetry): void;
   onRerun(card: ResultCardView): void;
@@ -114,7 +114,7 @@ export function ResultCards({ cards, retrying, onRetry, onRerun, selection }: Re
       ) : (
         <ul className="space-y-2">
           {cards.map((card) => (
-            <li key={card.sourceAssetId}>
+            <li key={card.runId}>
               <ResultCard
                 card={card}
                 retrying={retrying}
@@ -146,21 +146,27 @@ function ResultCard({
   return (
     <article
       data-testid="result-card"
-      data-source-asset-id={card.sourceAssetId}
+      data-run-id={card.runId}
       className="min-h-[154px] rounded-lg border border-line bg-panel p-2.5"
     >
-      {/* 卡头允许换行：320px 下文件名 + 三个状态点 + 计数 + 「重跑」放不进一行，
+      {/* 卡头允许换行：320px 下缩略图 + 两个状态点 + 计数 + 「重跑」放不进一行，
           不换行就会把按钮挤到视口外（AC-900-2）。 */}
       <div className="flex flex-wrap items-center gap-2">
-        {/* 原图缩略图 30px：卡头的锚点，告诉用户这张卡属于哪张图。 */}
-        {/* eslint-disable-next-line @next/next/no-img-element -- 鉴权路由，不走 Next 图片优化器 */}
-        <img
-          src={card.thumbnailUrl}
-          alt={card.fileName}
-          className="h-[30px] w-[30px] shrink-0 rounded-sm border border-line object-cover"
-        />
-        <span className="min-w-0 flex-1 truncate text-body text-ink" title={card.fileName}>
-          {card.fileName}
+        {/* 原图缩略图 30px：卡头的锚点，告诉用户这次提取用的是哪几张图。 */}
+        <span className="flex shrink-0 items-center gap-0.5">
+          {card.sourceAssets.map((source) => (
+            // eslint-disable-next-line @next/next/no-img-element -- 鉴权路由，不走 Next 图片优化器
+            <img
+              key={source.id}
+              src={source.thumbnailUrl}
+              alt={source.fileName}
+              title={source.fileName}
+              className="h-[30px] w-[30px] rounded-sm border border-line object-cover"
+            />
+          ))}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-body text-ink">
+          {LIBRARY_COPY.runSourceCount(card.sourceAssets.length)}
         </span>
         <span className="flex items-center gap-1" aria-hidden>
           {card.cells.map((cell) => (
@@ -188,7 +194,7 @@ function ResultCard({
 
       <div className="mt-2 grid grid-cols-3 gap-2">
         {card.cells.map((cell) => {
-          const isRetrying = retrying.has(extractionItemKey(card.sourceAssetId, cell.category));
+          const isRetrying = retrying.has(extractionItemKey(card.runId, cell.category));
           return (
             <div key={cell.category} className="space-y-1">
               <p className="text-caption text-ink-tertiary">{cell.label}</p>
@@ -295,16 +301,18 @@ function ResultCard({
                     cell.state === "pending" ? "shimmer" : ""
                   }`}
                 >
-                  {/* 底色用这张卡自己的原图缩略图（`?w=400`），模糊后加半透明遮罩：
-                      处理中与等待中的格子各显示各自的原图，不串图（MKACG-999 AC-PROG-3）。 */}
-                  {/* eslint-disable-next-line @next/next/no-img-element -- 鉴权路由，不走 Next 图片优化器 */}
-                  <img
-                    src={card.thumbnailUrl}
-                    alt=""
-                    aria-hidden
-                    data-testid="result-cell-cover"
-                    className="absolute inset-0 h-full w-full scale-105 object-cover blur-[2px]"
-                  />
+                  {/* 底色用这次运行的第一张原图（`?w=400`），模糊后加半透明遮罩：
+                      处理中与等待中的格子各显示各自的参考图，不串图（MKACG-999 AC-PROG-3）。 */}
+                  {card.sourceAssets[0] ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- 鉴权路由，不走 Next 图片优化器
+                    <img
+                      src={card.sourceAssets[0].thumbnailUrl}
+                      alt=""
+                      aria-hidden
+                      data-testid="result-cell-cover"
+                      className="absolute inset-0 h-full w-full scale-105 object-cover blur-[2px]"
+                    />
+                  ) : null}
                   <span aria-hidden className="absolute inset-0 bg-panel/70" />
                   <span className="relative">
                     {isRetrying

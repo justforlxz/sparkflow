@@ -1,7 +1,7 @@
 /**
  * 提取运行执行器：认领 → 调处理器 → 落盘 + 入库 → 写终态。
  *
- * 边界（docs/prd/12 MUST 2）：
+ * 边界（docs/prd/12 MUST 2、ADR 0014 第 2 节）：
  * 1. 一项失败不影响其它项：成功项照常入库，整体记 `partial` 并带上逐项原因；
  * 2. 全部项都失败才记 `failed`，且不写任何素材；
  * 3. 落盘或写库失败按失败处理，不得把没写进去的产出说成成功。
@@ -66,16 +66,16 @@ export interface ExtractionRunner {
   recover(): Promise<number>;
 }
 
-/** 一项失败的说明：点名是哪张原图、哪个类别，不回显上游原文（已由适配器换成中文）。 */
+/** 一项失败的说明：点名是哪个类别，不回显上游原文（已由适配器换成中文）。 */
 function describeFailure(failure: ExtractionFailure, position: number): string {
-  return `第 ${position} 项（${failure.fileName} · 类别 ${failure.category}）失败：${failure.message}`;
+  return `第 ${position} 项（类别 ${failure.category}）失败：${failure.message}`;
 }
 
 /**
  * 部分失败的整段说明：逐项点名，并说明保留了几条（AC-LIB-2）。
  *
  * `attempted` 是**发起过图生图的条目数**（成功 + 失败），不含 `skipped` ——
- * 判定为不存在的条目按设计不产出素材，把它算进分母会让「已保留 2/3」读起来像丢了一条。
+ * 判定为不存在的条目按设计不产出素材，把它算进分母会让「已保留 1/2」读起来像丢了一条。
  * 因此这里的分母与 `progress.total` 口径不同：后者是全部条目（含 skipped）。
  */
 export function describePartialFailure(
@@ -130,7 +130,7 @@ export function createExtractionRunner(options: ExtractionRunnerOptions): Extrac
   }
 
   /**
-   * 把这一批的三种结局都写成提取条目（ADR 0011 第 3 条）：
+   * 把这一批的三种结局都写成提取条目（ADR 0014 第 2 节）：
    * 成功的指向产出的素材，跳过的保存模型原话，失败的保存可读原因。
    *
    * 条目写库失败只记日志：运行终态是主记录，不能因为条目没写就把已经入库的素材说成失败。
@@ -146,28 +146,31 @@ export function createExtractionRunner(options: ExtractionRunnerOptions): Extrac
     const at = now().toISOString();
     const items: ExtractionItemInput[] = [
       ...stored.map((asset) => ({
-        sourceAssetId: asset.sourceAssetId,
         category: asset.category,
         status: "succeeded" as const,
         libraryAssetId: asset.id,
         skipReason: null,
         error: null,
+        seamScore: asset.seamScore,
+        seamPass: asset.seamPass,
       })),
       ...skipped.map((skip) => ({
-        sourceAssetId: skip.sourceAssetId,
         category: skip.category,
         status: "skipped" as const,
         libraryAssetId: null,
         skipReason: skip.reason,
         error: null,
+        seamScore: null,
+        seamPass: null,
       })),
       ...failures.map((failure) => ({
-        sourceAssetId: failure.sourceAssetId,
         category: failure.category,
         status: "failed" as const,
         libraryAssetId: null,
         skipReason: null,
         error: { code: failure.code, message: failure.message, at },
+        seamScore: null,
+        seamPass: null,
       })),
     ];
 
@@ -207,7 +210,6 @@ export function createExtractionRunner(options: ExtractionRunnerOptions): Extrac
     const context: ExtractionContext = {
       runId: run.id,
       collectionId: run.collectionId,
-      requirement: run.requirement,
       categories: run.categories,
       sourceAssetIds: run.sourceAssetIds,
       extraPrompt: run.extraPrompt,
@@ -215,10 +217,10 @@ export function createExtractionRunner(options: ExtractionRunnerOptions): Extrac
       collection,
       signal: controller.signal,
       readSourceImage: (assetId: string) => loadSourceImage(run.collectionId, assetId),
-      reportProgress: async (progress, currentItemKey) => {
+      reportProgress: async (progress, currentCategory) => {
         // 进度写入失败不该让整条运行失败：界面最多少刷新一次。
         const written = await store
-          .updateRunProgress(run.id, progress, currentItemKey)
+          .updateRunProgress(run.id, progress, currentCategory)
           .catch((error) => {
             logger.warn("提取进度写入失败，已跳过", { runId: run.id, error });
             return 0;

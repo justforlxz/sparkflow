@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXTRACTION_CATEGORIES, SELECTABLE_CATEGORIES } from "@/modules/extraction/categories";
+import { EXTRACTION_CATEGORIES } from "@/modules/extraction/categories";
 import {
   EXTRACTION_EDGE_STEP,
   EXTRACTION_LONG_EDGE,
@@ -13,23 +13,23 @@ import {
 /** 两段式判定的纯逻辑（ADR 0011 第 2 / 4 条、AC-LIB-11、AC-LIB-13、AC-LIB-16）。 */
 describe("判定提示词", () => {
   it("用类别的 presenceQuestion 提问，并要求固定的两个词回答", () => {
-    const prompt = buildExistencePrompt("graphic");
-    expect(prompt).toContain("这张照片里的桌垫上是否印有图案");
+    const prompt = buildExistencePrompt("pattern");
+    expect(prompt).toContain("这张平面图上是否印有图案");
     expect(prompt).toContain("只回答「存在」或「不存在」");
   });
 
-  it("三类问题的问法各不相同，都非空（MUST 2b-1）", () => {
-    const questions = SELECTABLE_CATEGORIES.map((entry) => entry.presenceQuestion);
-    expect(questions).toHaveLength(3);
+  it("两类问题的问法各不相同，都非空（MUST 2b-1）", () => {
+    const questions = EXTRACTION_CATEGORIES.map((entry) => entry.presenceQuestion);
+    expect(questions).toHaveLength(2);
     for (const question of questions) expect(question.trim().length).toBeGreaterThan(0);
-    expect(new Set(questions).size).toBe(3);
+    expect(new Set(questions).size).toBe(2);
   });
 
   it("判定提示词里没有产物形态的措辞（MUST 2b-1、AC-LIB-16 的回归锁）", () => {
     // 这些词来自 `promptDescription`，写的是产物形态。拿它们问原图，斜拍照片一律判「不存在」。
     const productFormWording = ["边缘可平铺", "背景干净", "不要透视畸变", "正面俯视", "画面内纹理均匀"];
 
-    for (const category of SELECTABLE_CATEGORIES) {
+    for (const category of EXTRACTION_CATEGORIES) {
       const prompt = buildExistencePrompt(category.value);
       // 界面说明与提示词描述都不能出现在判定提示词里 —— 这是 MUST NOT 共用一句话的直接断言。
       for (const productForm of [category.description, category.promptDescription]) {

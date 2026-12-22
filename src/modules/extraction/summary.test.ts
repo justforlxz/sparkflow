@@ -16,27 +16,23 @@ function run(overrides: Partial<ExtractionRunView> = {}): ExtractionRunView {
     collectionId: "collection-1",
     status: "succeeded",
     statusLabel: "已完成",
-    requirement: "faithful",
-    requirementLabel: "忠实还原",
-    categories: ["topdown"],
-    categoryLabels: ["桌面俯视图"],
+    categories: ["pattern"],
+    categoryLabels: ["图案"],
     sourceAssetIds: ["asset-1"],
     progress: null,
     error: null,
     extraPrompt: null,
-    currentItemKey: null,
+    currentCategory: null,
     createdAt: "2026-11-21T01:00:00.000Z",
     finishedAt: "2026-11-21T01:01:00.000Z",
     ...overrides,
   };
 }
 
-function failure(category: string, fileName: string) {
+function failure(category: string) {
   return {
     category,
     categoryLabel: category,
-    sourceAssetId: "asset-1",
-    fileName,
     code: "EXTRACTION_FAILED",
     message: "上游返回 500",
   };
@@ -73,7 +69,7 @@ describe("失败项数量", () => {
         code: "EXTRACTION_PARTIAL",
         message: "已保留 3/4 条素材",
         at: "2026-11-21T01:01:00.000Z",
-        failures: [failure("texture", "a.png")],
+        failures: [failure("texture")],
       },
     });
     expect(runFailureCount(partial)).toBe(1);
@@ -102,13 +98,13 @@ describe("进度百分比", () => {
 });
 
 /**
- * 页头「提取状态」（MKACG-1007 AC-UX-2）：只由本夹全部原图的完成情况推导，
+ * 页头「提取状态」（MKACG-1007 AC-UX-2）：只由本夹全部运行的完成情况推导，
  * 不从「最近一条运行」抄。数据出现 1/3、0/3 时不允许写「已提取」。
  */
 describe("页头提取状态", () => {
   const cell = (state: ResultCellState) => ({
-    category: "topdown",
-    label: "桌面俯视图",
+    category: "pattern",
+    label: "图案",
     state,
     asset: null,
     reason: null,
@@ -166,7 +162,7 @@ describe("页头提取状态", () => {
     });
   });
 
-  it("资源夹里没有原图时是「待提取」", () => {
+  it("资源夹里没有运行记录时是「待提取」", () => {
     expect(extractionOverview([])).toMatchObject({ state: "idle", done: 0, total: 0 });
   });
 });

@@ -7,10 +7,13 @@ import { listLibrary } from "@/modules/extraction/service";
 import type { ExtractedImage, ExtractionHandler } from "@/modules/extraction/types";
 
 /**
- * 数据层不变量的集成验证（docs/prd/12、ADR 0010）：进度总数、部分失败入库与运行过滤。
+ * 数据层不变量的集成验证（docs/prd/12、ADR 0014 第 2 节）：进度总数、部分失败入库与运行过滤。
  *
  * 这些断言都落在真实 PostgreSQL 上：它们依赖唯一约束、外键级联与真实 SQL 条件，
  * 用内存替身测不出来。
+ *
+ * 走 HTTP 路由的接口级判据（含「zod 不吞业务子码」）在 `tests/e2e/library.spec.ts` 里；
+ * 这里只到 service 层。
  *
  * 文案版本与发布记录的用例随功能下线删除（ADR 0012 第 3 条、MKACG-976）。
  */
@@ -84,51 +87,74 @@ afterAll(async () => {
   }
 });
 
-describe("AC-LIB-1 进度总数 = 原图数 × 类别数（接口层给得出）", () => {
-  test("2 张原图 × 2 个类别，创建响应的 progress.total 就是 4", async () => {
+describe("AC-14-5.4 进度总数 = 1（融合）+ 类别数（接口层给得出）", () => {
+  test("2 张原图 × 2 个类别，创建响应的 progress.total 就是 3", async () => {
     const { id, assetIds } = await createCollectionWithAssets(2);
     const { createExtraction } = await import("@/modules/extraction/service");
 
     const run = await createExtraction(id, {
       sourceAssetIds: assetIds,
-      categories: ["topdown", "texture"],
-      requirement: "faithful",
+      categories: ["pattern", "texture"],
     });
 
-    expect(run.progress).toEqual({ done: 0, total: 4 });
+    expect(run.progress).toEqual({ done: 0, total: 3 });
     expect(run.status).toBe("queued");
+    expect(run.categories).toEqual(["pattern", "texture"]);
   });
 
   test("勾选的原图不属于这个资源夹时拒绝，不写运行记录", async () => {
-    const { id } = await createCollectionWithAssets(1);
+    const { id } = await createCollectionWithAssets(2);
     const { id: otherId } = await createCollectionWithAssets(1);
     const { createExtraction } = await import("@/modules/extraction/service");
 
     await expect(
       createExtraction(otherId, {
-        sourceAssetIds: [`${id}-not-an-asset`],
-        categories: ["topdown"],
-        requirement: "faithful",
+        sourceAssetIds: [`${id}-not-an-asset`, `${id}-not-an-asset-2`],
+        categories: ["pattern"],
       }),
     ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   });
 
-  test("历史类别 other 不能用于新提取", async () => {
-    const { id, assetIds } = await createCollectionWithAssets(1);
+  test("AC-14-2.5（service 层）只传 1 张原图：抛 SOURCE_COUNT_OUT_OF_RANGE，不写运行记录", async () => {
+    const { id, assetIds } = await createCollectionWithAssets(2);
     const { createExtraction } = await import("@/modules/extraction/service");
 
     await expect(
-      createExtraction(id, {
-        sourceAssetIds: assetIds,
-        categories: ["other"],
-        requirement: "faithful",
-      }),
+      createExtraction(id, { sourceAssetIds: [assetIds[0] as string], categories: ["pattern"] }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_FAILED",
+      status: 400,
+      details: { code: "SOURCE_COUNT_OUT_OF_RANGE" },
+    });
+    expect(await getDb().extractionRun.count({ where: { collectionId: id } })).toBe(0);
+  });
+
+  test("AC-14-2.5（service 层）传 6 张原图：抛 SOURCE_COUNT_OUT_OF_RANGE，不写运行记录", async () => {
+    const { id, assetIds } = await createCollectionWithAssets(6);
+    const { createExtraction } = await import("@/modules/extraction/service");
+
+    await expect(
+      createExtraction(id, { sourceAssetIds: assetIds, categories: ["pattern"] }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_FAILED",
+      status: 400,
+      details: { code: "SOURCE_COUNT_OUT_OF_RANGE" },
+    });
+    expect(await getDb().extractionRun.count({ where: { collectionId: id } })).toBe(0);
+  });
+
+  test("旧类别 topdown 不能用于新提取（AC-14-12.1）", async () => {
+    const { id, assetIds } = await createCollectionWithAssets(2);
+    const { createExtraction } = await import("@/modules/extraction/service");
+
+    await expect(
+      createExtraction(id, { sourceAssetIds: assetIds, categories: ["topdown"] }),
     ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   });
 });
 
 describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", () => {
-  test("4 项里 1 项失败 → 3 条素材入库，运行 partial 且带失败原因", async () => {
+  test("2 类里 1 类失败 → 1 条素材入库，运行 partial 且带失败原因", async () => {
     // 队列是全局的：先清掉其它用例留下的排队运行，确保这一轮认领的就是本用例的。
     await getDb().extractionRun.deleteMany({ where: { status: "queued" } });
     const { id, assetIds } = await createCollectionWithAssets(2);
@@ -137,42 +163,27 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
     const { createExtractionRunner } = await import("@/modules/extraction/runner");
     const { AGENT } = await import("./support/agent");
 
-    await createExtraction(id, {
-      sourceAssetIds: assetIds,
-      categories: ["topdown", "texture"],
-      requirement: "faithful",
-    });
+    await createExtraction(id, { sourceAssetIds: assetIds, categories: ["pattern", "texture"] });
 
-    let call = 0;
     const handler: ExtractionHandler = {
       async run() {
-        call += 1;
-        const images: ExtractedImage[] = [];
-        const failures = [];
-        for (const [assetIndex, assetId] of assetIds.entries()) {
-          for (const category of ["topdown", "texture"]) {
-            if (call === 2) {
-              failures.push({
-                category,
-                sourceAssetId: assetId,
-                fileName: `asset-${assetIndex}.png`,
-                code: "UPSTREAM_REJECTED",
-                message: "上游不接受这个模型",
-              });
-            } else {
-              images.push({
-                bytes: Buffer.from("png"),
-                mimeType: "image/png",
-                category,
-                sourceAssetId: assetId,
-                sortOrder: assetIndex + 1,
-                watermarkRemoved: true,
-                watermarkNote: null,
-              });
-            }
-            call += 1;
-          }
-        }
+        const images: ExtractedImage[] = [
+          {
+            bytes: Buffer.from("png"),
+            mimeType: "image/png",
+            category: "pattern",
+            sortOrder: 1,
+            watermarkRemoved: true,
+            watermarkNote: null,
+          },
+        ];
+        const failures = [
+          {
+            category: "texture",
+            code: "UPSTREAM_REJECTED",
+            message: "上游不接受这个模型",
+          },
+        ];
         return { images, failures, skipped: [] };
       },
     };
@@ -188,10 +199,11 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
             width: null,
             height: null,
             category: image.category,
-            sourceAssetId: image.sourceAssetId,
             sortOrder: image.sortOrder,
             watermarkRemoved: image.watermarkRemoved,
             watermarkNote: image.watermarkNote,
+            seamScore: image.seamScore ?? null,
+            seamPass: image.seamPass ?? null,
           })),
         discard: async () => {},
       },
@@ -220,8 +232,9 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
     expect(run?.error?.failures).toHaveLength(1);
 
     const library = await listLibrary(id);
-    expect(library.total).toBe(3);
-    expect(library.groups.map((group) => group.category).sort()).toEqual(["texture", "topdown"]);
+    expect(library.total).toBe(1);
+    // 失败的那一类没有产物、也没有跳过条目，不占分组。
+    expect(library.groups.map((group) => group.category)).toEqual(["pattern"]);
   });
 });
 
@@ -231,15 +244,14 @@ describe("AC-LIB-2 部分失败：成功的照常入库，整体记 partial", ()
  */
 describe("AC-WM-3 素材记录带上「是否去水印」与原因", () => {
   test("AC-WM-3 未去水印的素材入库后，视图回读到 watermarkRemoved=false 与原因", async () => {
-    const { id, assetIds } = await createCollectionWithAssets(1);
+    const { id, assetIds } = await createCollectionWithAssets(2);
     const { createExtraction, listLibrary } = await import("@/modules/extraction/service");
     const { extractionStore } = await import("@/modules/extraction/repo");
     const { removeLibraryFile, writeLibraryImages } = await import("@/modules/extraction/storage");
 
     const run = await createExtraction(id, {
       sourceAssetIds: assetIds,
-      categories: ["topdown"],
-      requirement: "faithful",
+      categories: ["pattern"],
     });
 
     const note = "未去水印：底部 10% 条带里主体像素占 80.0%，裁掉会切掉主体，已保留原图";
@@ -255,8 +267,7 @@ describe("AC-WM-3 素材记录带上「是否去水印」与原因", () => {
         mimeType: "image/png",
         width: 20,
         height: 20,
-        category: "topdown",
-        sourceAssetId: assetIds[0] ?? "",
+        category: "pattern",
         sortOrder: 1,
         watermarkRemoved: false,
         watermarkNote: note,
@@ -276,108 +287,58 @@ describe("AC-WM-3 素材记录带上「是否去水印」与原因", () => {
 });
 
 /**
- * 重跑不叠加（MKACG-1007 AC-UX-3）：同一（原图 × 类别）只保留最新一条产物，旧行与旧文件一起走。
- * 依赖真实 PostgreSQL 的事务与外键：内存替身测不出「删旧行 + 写新行」是不是同一笔。
+ * 重跑不叠加（MKACG-1007 AC-UX-3）：同一（运行 × 类别）只保留最新一条产物，旧行与旧文件一起走。
+ * 依赖真实 PostgreSQL 的事务与唯一索引：内存替身测不出「删旧行 + 写新行」是不是同一笔。
  */
-describe("AC-UX-3 同一（原图 × 类别）只保留最新产物", () => {
-  test("同一格连跑两次：库里仍是 1 条、旧素材被顶掉、旧文件交出去删掉", async () => {
-    // 队列是全局的：先清掉其它用例留下的排队运行，确保这一轮认领的就是本用例的。
-    await getDb().extractionRun.deleteMany({ where: { status: "queued" } });
-    const { id, assetIds } = await createCollectionWithAssets(1);
-    const { createExtraction, listExtractionRuns, listLibrary } = await import(
-      "@/modules/extraction/service"
-    );
+describe("AC-UX-3 同一（运行 × 类别）只保留最新产物", () => {
+  test("同一格连写两次：库里仍是 1 条、旧素材被顶掉、旧文件交出去删掉", async () => {
+    const { id, assetIds } = await createCollectionWithAssets(2);
+    const { createExtraction } = await import("@/modules/extraction/service");
     const { extractionStore } = await import("@/modules/extraction/repo");
-    const { createExtractionRunner } = await import("@/modules/extraction/runner");
-    const { AGENT } = await import("./support/agent");
+    const { removeLibraryFile, writeLibraryImages } = await import("@/modules/extraction/storage");
 
-    /** 记录每次落盘的 storage_key 与交给 `discard` 的旧 key。 */
-    const writtenKeys: string[] = [];
-    const discarded: string[][] = [];
+    const run = await createExtraction(id, { sourceAssetIds: assetIds, categories: ["pattern"] });
 
-    async function extractOnce(): Promise<void> {
-      await createExtraction(id, {
-        sourceAssetIds: assetIds,
-        categories: ["topdown"],
-        requirement: "faithful",
-      });
+    const bytes = await sharp({
+      create: { width: 20, height: 20, channels: 3, background: { r: 245, g: 243, b: 238 } },
+    })
+      .png()
+      .toBuffer();
 
-      const runner = createExtractionRunner({
-        store: extractionStore,
-        files: {
-          write: async (_runId, images) =>
-            images.map((image, index) => {
-              const storageKey = `library-assets/test/${randomUUID()}-${index}.png`;
-              writtenKeys.push(storageKey);
-              return {
-                storageKey,
-                fileName: `${index}.png`,
-                mimeType: image.mimeType,
-                width: null,
-                height: null,
-                category: image.category,
-                sourceAssetId: image.sourceAssetId,
-                sortOrder: image.sortOrder,
-                watermarkRemoved: image.watermarkRemoved,
-                watermarkNote: image.watermarkNote,
-              };
-            }),
-          discard: async (storageKeys) => {
-            discarded.push([...storageKeys]);
-          },
+    async function writeOnce(): Promise<string> {
+      const written = await writeLibraryImages(run.id, [
+        {
+          bytes,
+          mimeType: "image/png",
+          width: 20,
+          height: 20,
+          category: "pattern",
+          sortOrder: 1,
+          watermarkRemoved: true,
+          watermarkNote: null,
         },
-        handler: {
-          async run() {
-            return {
-              images: [
-                {
-                  bytes: Buffer.from("png"),
-                  mimeType: "image/png",
-                  category: "topdown",
-                  sourceAssetId: assetIds[0] as string,
-                  sortOrder: 1,
-                  watermarkRemoved: true,
-                  watermarkNote: null,
-                },
-              ],
-              failures: [],
-              skipped: [],
-            };
-          },
-        },
-        loadCollection: async () => ({
-          id,
-          platform: null,
-          sourceTitle: null,
-          sourceBody: null,
-          assets: assetIds.map((assetId, index) => ({
-            id: assetId,
-            fileName: `asset-${index}.png`,
-            mimeType: "image/png",
-          })),
-        }),
-        loadSourceImage: async () => ({ bytes: Buffer.from("src"), mimeType: "image/png" }),
-        loadAgent: async () => AGENT,
-      });
-
-      expect(await runner.runOnce()).toMatchObject({ ran: true, status: "succeeded" });
+      ]);
+      const saved = await extractionStore.saveAssets(run.id, id, written);
+      // 被顶掉的旧文件由调用方删掉（runner 就是这么做的）。
+      for (const storageKey of saved.replacedStorageKeys) await removeLibraryFile(storageKey);
+      return written[0]?.storageKey as string;
     }
 
-    await extractOnce();
+    const firstKey = await writeOnce();
     const first = await listLibrary(id);
     expect(first.total).toBe(1);
     const firstAssetId = first.groups[0]?.items[0]?.id;
     expect(firstAssetId).toBeDefined();
-    expect(discarded).toEqual([]);
 
-    await extractOnce();
+    await writeOnce();
     const second = await listLibrary(id);
-    // 条数不增加：同一格只留最新一条（AC-UX-3）。
+    // 条数不增加：同一（运行 × 类别）只留最新一条（AC-UX-3）。
     expect(second.total).toBe(1);
     expect(second.groups[0]?.items[0]?.id).not.toBe(firstAssetId);
-    // 旧素材的文件一并交出去删，磁盘不残留。
-    expect(discarded).toEqual([[writtenKeys[0] as string]]);
-    // 两次运行都还在：运行历史不被删，只是产物被顶掉。
-    expect((await listExtractionRuns(id)).length).toBe(2);
+    expect(second.groups[0]?.items[0]?.id).not.toBe(firstAssetId);
+    // 旧素材的文件已经删掉，磁盘不残留。
+    const { readFile } = await import("node:fs/promises");
+    const { resolveStoragePath } = await import("@/lib/storage");
+    await expect(readFile(resolveStoragePath(firstKey))).rejects.toThrow();
   });
 });

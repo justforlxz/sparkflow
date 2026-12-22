@@ -19,11 +19,12 @@ import type {
 /**
  * 一批产出入库的结果。
  *
- * 同一（原图 × 类别）只保留最新一条（MKACG-1007 AC-UX-3）：写入新产物时旧产物被顶掉，
- * 旧行的 `storage_key` 一并返回，由调用方删文件 —— 数据库与磁盘都不会越跑越多。
+ * 同一次运行的同一类别只保留最新一条（ADR 0014 第 2 节、唯一索引 `(extraction_run_id, category)`）：
+ * 写入新产物时旧产物被顶掉，旧行的 `storage_key` 一并返回，由调用方删文件 ——
+ * 数据库与磁盘都不会越跑越多。
  */
 export interface SavedAssets {
-  /** 落库后的记录：条目要用它拿到 `library_asset_id`（ADR 0011 第 3 条）。 */
+  /** 落库后的记录：条目要用它拿到 `library_asset_id`。 */
   assets: LibraryAssetRecord[];
   /** 被这批产物顶掉的旧产物的 `storage_key`。 */
   replacedStorageKeys: string[];
@@ -34,12 +35,12 @@ export interface ExtractionStore {
   claimNextRun(now: Date): Promise<ExtractionRunRecord | null>;
   /**
    * 只更新仍处于 running 的运行；返回受影响行数，0 表示这一行已不存在或已被改判。
-   * `currentItemKey` 与进度同一笔写入：界面靠它区分「处理中」与「等待中」（MKACG-999）。
+   * `currentCategory` 与进度同一笔写入：界面靠它区分「处理中」与「等待中」。
    */
   updateRunProgress(
     runId: string,
     progress: ExtractionProgress,
-    currentItemKey: string | null,
+    currentCategory: string | null,
   ): Promise<number>;
   /** 写终态：`succeeded` / `partial` / `failed` / `empty`，同时清空进度。 */
   finishRun(
@@ -51,7 +52,7 @@ export interface ExtractionStore {
   /** 启动时把残留的 running 记为失败；返回处理条数。 */
   failRunningRuns(error: ExtractionErrorRecord, now: Date): Promise<number>;
   /**
-   * 把这一批素材写进素材库，并顶掉同一（原图 × 类别）的旧产物；与终态不在同一个事务里
+   * 把这一批素材写进素材库，并顶掉同一次运行同一类别的旧产物；与终态不在同一个事务里
    * （素材先入库，失败原因后写）。删旧行与写新行在同一笔事务里，不会出现两格并存或两条都丢。
    */
   saveAssets(

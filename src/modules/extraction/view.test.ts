@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ExtractionItemRecord, ExtractionRunRecord, LibraryAssetRecord } from "./types";
-import { sourceAssetIndex, toExtractionRunView, toLibraryView } from "./view";
+import { toExtractionRunView, toLibraryView } from "./view";
 
 function asset(id: string, category: string, createdAt: string): LibraryAssetRecord {
   return {
     id,
     collectionId: "collection-1",
     extractionRunId: "run-1",
-    sourceAssetId: "asset-1",
     category,
     storageKey: `library-assets/run-1/${id}.png`,
     fileName: `${id}.png`,
@@ -17,6 +16,8 @@ function asset(id: string, category: string, createdAt: string): LibraryAssetRec
     sortOrder: 1,
     watermarkRemoved: true,
     watermarkNote: null,
+    seamScore: 1.5,
+    seamPass: true,
     createdAt: new Date(createdAt),
   };
 }
@@ -25,123 +26,99 @@ function skippedItem(id: string, category: string, reason: string): ExtractionIt
   return {
     id,
     extractionRunId: "run-1",
-    sourceAssetId: "asset-1",
     category,
     status: "skipped",
     libraryAssetId: null,
     skipReason: reason,
     error: null,
+    seamScore: null,
+    seamPass: null,
     createdAt: new Date("2026-11-21T00:00:00Z"),
   };
 }
 
-describe("素材库分组视图（docs/prd/12 SHOULD：按类别分组）", () => {
+describe("素材库分组视图（ADR 0014 第 2 节：按类别分组）", () => {
   it("分组顺序取登记表顺序，空组不返回", () => {
     const view = toLibraryView(
-      [
-        asset("a", "other", "2026-11-21T03:00:00Z"),
-        asset("b", "graphic", "2026-11-21T02:00:00Z"),
-        asset("c", "topdown", "2026-11-21T01:00:00Z"),
-      ],
+      [asset("a", "texture", "2026-11-21T03:00:00Z"), asset("b", "pattern", "2026-11-21T02:00:00Z")],
       [],
-      ["asset-1"],
     );
 
-    expect(view.groups.map((group) => group.category)).toEqual(["topdown", "graphic", "other"]);
-    expect(view.groups.map((group) => group.label)).toEqual([
-      "桌面俯视图",
-      "形象设计",
-      "其他（历史）",
-    ]);
-    expect(view.total).toBe(3);
+    expect(view.groups.map((group) => group.category)).toEqual(["pattern", "texture"]);
+    expect(view.groups.map((group) => group.label)).toEqual(["图案", "纹理"]);
+    expect(view.total).toBe(2);
   });
 
   it("组内保持查询结果的顺序（生成时间倒序）", () => {
     const view = toLibraryView(
       [
-        asset("new", "topdown", "2026-11-21T03:00:00Z"),
-        asset("old", "topdown", "2026-11-21T01:00:00Z"),
+        asset("new", "pattern", "2026-11-21T03:00:00Z"),
+        asset("old", "pattern", "2026-11-21T01:00:00Z"),
       ],
       [],
-      ["asset-1"],
     );
     expect(view.groups[0]?.items.map((item) => item.id)).toEqual(["new", "old"]);
   });
 
-  it("每条素材都带来源原图序号、可渲染地址与实际尺寸（AC-LIB-13）", () => {
-    const view = toLibraryView(
-      [asset("a", "topdown", "2026-11-21T01:00:00Z")],
-      [],
-      ["asset-0", "asset-1"],
-    );
+  it("每条素材都可渲染地址、实际尺寸与四方连续判定（AC-LIB-13、AC-14-7.6）", () => {
+    const view = toLibraryView([asset("a", "pattern", "2026-11-21T01:00:00Z")], []);
     const item = view.groups[0]?.items[0];
-    expect(item?.sourceAssetIndex).toBe(2);
     expect(item?.url).toBe("/api/files/library/a");
     expect(item?.thumbnailUrl).toBe("/api/files/library/a?w=400");
     // 界面按实际尺寸展示，不假设固定比例（MUST 2d）。
     expect(item?.width).toBe(1536);
     expect(item?.height).toBe(1024);
+    expect(item?.seamScore).toBe(1.5);
+    expect(item?.seamPass).toBe(true);
   });
 
   it("判定为不存在的条目挂在对应组里，带模型原话（AC-LIB-11）", () => {
     const view = toLibraryView(
-      [asset("a", "topdown", "2026-11-21T01:00:00Z")],
-      [skippedItem("skip-1", "graphic", "不存在：画面里没有印刷图案")],
-      ["asset-1"],
+      [asset("a", "pattern", "2026-11-21T01:00:00Z")],
+      [skippedItem("skip-1", "texture", "不存在：画面里没有可平铺纹理")],
     );
 
-    const graphic = view.groups.find((group) => group.category === "graphic");
-    expect(graphic?.items).toEqual([]);
-    expect(graphic?.skipped).toHaveLength(1);
-    expect(graphic?.skipped[0]).toMatchObject({
-      categoryLabel: "形象设计",
-      reason: "不存在：画面里没有印刷图案",
-      sourceAssetIndex: 1,
+    const texture = view.groups.find((group) => group.category === "texture");
+    expect(texture?.items).toEqual([]);
+    expect(texture?.skipped).toHaveLength(1);
+    expect(texture?.skipped[0]).toMatchObject({
+      categoryLabel: "纹理",
+      reason: "不存在：画面里没有可平铺纹理",
+      extractionRunId: "run-1",
     });
     // 跳过的条目不是素材：不计入 total。
     expect(view.total).toBe(1);
   });
 
   it("只有判定为不存在的组也要返回（AC-LIB-12：用户要看得到为什么没提取到）", () => {
-    const view = toLibraryView(
-      [],
-      [skippedItem("skip-1", "texture", "不存在：画面里没有可平铺纹理")],
-      ["asset-1"],
-    );
+    const view = toLibraryView([], [skippedItem("skip-1", "texture", "不存在：画面里没有可平铺纹理")]);
     expect(view.total).toBe(0);
     expect(view.groups.map((group) => group.category)).toEqual(["texture"]);
   });
 });
 
-describe("来源原图序号", () => {
-  it("原图已被移除时如实给 null，不猜编号", () => {
-    expect(sourceAssetIndex("gone", ["asset-0"])).toBeNull();
-    expect(sourceAssetIndex("asset-0", ["asset-0"])).toBe(1);
-  });
-});
-
 describe("提取运行视图", () => {
-  it("进度原样给出：total 是原图数 × 类别数（AC-LIB-1）", () => {
+  it("进度原样给出：total 是 1（融合）+ 类别数（AC-14-5.4）", () => {
     const run: ExtractionRunRecord = {
       id: "run-1",
       collectionId: "collection-1",
       status: "running",
-      requirement: "flatten",
-      categories: ["topdown", "texture"],
+      categories: ["pattern", "texture"],
       sourceAssetIds: ["asset-1", "asset-2"],
-      progress: { done: 2, total: 4 },
+      flatImageKey: null,
+      progress: { done: 2, total: 3 },
       error: null,
       extraPrompt: null,
-      currentItemKey: null,
+      currentCategory: "texture",
       createdAt: new Date("2026-11-21T00:00:00Z"),
       finishedAt: null,
     };
 
     const view = toExtractionRunView(run);
-    expect(view.progress).toEqual({ done: 2, total: 4 });
-    expect(view.categoryLabels).toEqual(["桌面俯视图", "基本纹理"]);
+    expect(view.progress).toEqual({ done: 2, total: 3 });
+    expect(view.categoryLabels).toEqual(["图案", "纹理"]);
     expect(view.statusLabel).toBe("提取中");
-    expect(view.requirementLabel).toBe("平整化");
+    expect(view.currentCategory).toBe("texture");
   });
 
   it("`empty` 终态读作「未发现可提取内容」，不是失败（AC-LIB-12）", () => {
@@ -149,13 +126,13 @@ describe("提取运行视图", () => {
       id: "run-1",
       collectionId: "collection-1",
       status: "empty",
-      requirement: "faithful",
-      categories: ["graphic"],
+      categories: ["pattern"],
       sourceAssetIds: ["asset-1"],
+      flatImageKey: null,
       progress: null,
       error: null,
       extraPrompt: null,
-      currentItemKey: null,
+      currentCategory: null,
       createdAt: new Date("2026-11-21T00:00:00Z"),
       finishedAt: new Date("2026-11-21T00:01:00Z"),
     };
@@ -170,9 +147,9 @@ describe("提取运行视图", () => {
       id: "run-1",
       collectionId: "collection-1",
       status: "partial",
-      requirement: "faithful",
-      categories: ["topdown"],
+      categories: ["pattern"],
       sourceAssetIds: ["asset-1"],
+      flatImageKey: null,
       progress: null,
       error: {
         code: "EXTRACTION_PARTIAL",
@@ -180,22 +157,20 @@ describe("提取运行视图", () => {
         at: "2026-11-21T00:00:00Z",
         failures: [
           {
-            category: "topdown",
-            sourceAssetId: "asset-1",
-            fileName: "a.png",
+            category: "pattern",
             code: "UPSTREAM_REJECTED",
             message: "上游拒绝",
           },
         ],
       },
       extraPrompt: null,
-      currentItemKey: null,
+      currentCategory: null,
       createdAt: new Date("2026-11-21T00:00:00Z"),
       finishedAt: new Date("2026-11-21T00:01:00Z"),
     };
 
     const view = toExtractionRunView(run);
-    expect(view.error?.failures[0]?.categoryLabel).toBe("桌面俯视图");
+    expect(view.error?.failures[0]?.categoryLabel).toBe("图案");
     expect(view.finishedAt).toBe("2026-11-21T00:01:00.000Z");
   });
 });

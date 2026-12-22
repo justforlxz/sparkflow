@@ -7,20 +7,13 @@ import type { LibraryAssetView, LibraryView, SkippedItemView } from "./view";
  *
  * 两条断言分别对应界面的两个操作：逐条/批量删除留下的视图，与「只保留最新」要删掉的那批 id。
  */
-function asset(
-  id: string,
-  category: string,
-  sourceAssetId: string,
-  createdAt: string,
-): LibraryAssetView {
+function asset(id: string, category: string, extractionRunId: string, createdAt: string): LibraryAssetView {
   return {
     id,
     collectionId: "collection-1",
-    extractionRunId: "run-1",
+    extractionRunId,
     category,
     categoryLabel: category,
-    sourceAssetId,
-    sourceAssetIndex: 1,
     fileName: `${id}.png`,
     mimeType: "image/png",
     width: 1536,
@@ -29,6 +22,8 @@ function asset(
     thumbnailUrl: `/api/files/library/${id}?w=400`,
     watermarkRemoved: true,
     watermarkNote: null,
+    seamScore: null,
+    seamPass: null,
     createdAt,
   };
 }
@@ -36,10 +31,9 @@ function asset(
 function skipped(id: string, category: string): SkippedItemView {
   return {
     id,
+    extractionRunId: "run-1",
     category,
     categoryLabel: category,
-    sourceAssetId: "source-1",
-    sourceAssetIndex: 1,
     reason: "模型原话",
     createdAt: "2026-11-26T01:00:00Z",
   };
@@ -53,18 +47,18 @@ describe("removeLibraryAssets：删除后的素材库视图（AC-DEL2-1、AC-DEL
   it("去掉指定素材：条数重算，别的素材与别的组不受影响", () => {
     const before = library([
       {
-        category: "topdown",
-        label: "桌面俯视图",
+        category: "pattern",
+        label: "图案",
         items: [
-          asset("a1", "topdown", "source-1", "2026-11-26T03:00:00Z"),
-          asset("a2", "topdown", "source-2", "2026-11-26T02:00:00Z"),
+          asset("a1", "pattern", "run-1", "2026-11-26T03:00:00Z"),
+          asset("a2", "pattern", "run-2", "2026-11-26T02:00:00Z"),
         ],
         skipped: [],
       },
       {
         category: "texture",
-        label: "基本纹理",
-        items: [asset("b1", "texture", "source-1", "2026-11-26T01:00:00Z")],
+        label: "纹理",
+        items: [asset("b1", "texture", "run-1", "2026-11-26T01:00:00Z")],
         skipped: [],
       },
     ]);
@@ -73,7 +67,7 @@ describe("removeLibraryAssets：删除后的素材库视图（AC-DEL2-1、AC-DEL
     const after = removeLibraryAssets(before, new Set(["a1"]));
 
     expect(after.total).toBe(2);
-    expect(after.groups.map((group) => group.category)).toEqual(["topdown", "texture"]);
+    expect(after.groups.map((group) => group.category)).toEqual(["pattern", "texture"]);
     expect(after.groups[0].items.map((item) => item.id)).toEqual(["a2"]);
     expect(after.groups[1].items.map((item) => item.id)).toEqual(["b1"]);
   });
@@ -81,9 +75,9 @@ describe("removeLibraryAssets：删除后的素材库视图（AC-DEL2-1、AC-DEL
   it("删空一个组后该组消失，条数归零", () => {
     const before = library([
       {
-        category: "topdown",
-        label: "桌面俯视图",
-        items: [asset("a1", "topdown", "source-1", "2026-11-26T03:00:00Z")],
+        category: "pattern",
+        label: "图案",
+        items: [asset("a1", "pattern", "run-1", "2026-11-26T03:00:00Z")],
         skipped: [],
       },
     ]);
@@ -97,10 +91,10 @@ describe("removeLibraryAssets：删除后的素材库视图（AC-DEL2-1、AC-DEL
   it("只剩「判定为不存在」的组保留：用户仍要能看到为什么这次什么都没提取到", () => {
     const before = library([
       {
-        category: "topdown",
-        label: "桌面俯视图",
-        items: [asset("a1", "topdown", "source-1", "2026-11-26T03:00:00Z")],
-        skipped: [skipped("s1", "topdown")],
+        category: "pattern",
+        label: "图案",
+        items: [asset("a1", "pattern", "run-1", "2026-11-26T03:00:00Z")],
+        skipped: [skipped("s1", "pattern")],
       },
     ]);
 
@@ -115,9 +109,9 @@ describe("removeLibraryAssets：删除后的素材库视图（AC-DEL2-1、AC-DEL
   it("没有指定任何素材时原样返回", () => {
     const before = library([
       {
-        category: "topdown",
-        label: "桌面俯视图",
-        items: [asset("a1", "topdown", "source-1", "2026-11-26T03:00:00Z")],
+        category: "pattern",
+        label: "图案",
+        items: [asset("a1", "pattern", "run-1", "2026-11-26T03:00:00Z")],
         skipped: [],
       },
     ]);
@@ -127,14 +121,14 @@ describe("removeLibraryAssets：删除后的素材库视图（AC-DEL2-1、AC-DEL
 });
 
 describe("duplicateLibraryAssets：只保留最新（范围 4）", () => {
-  it("同一张原图同一类别有两次运行产物时，留下的那批是较旧的一条", () => {
+  it("同一次运行同一类别有两条产物时，留下的那批是较旧的一条", () => {
     const before = library([
       {
-        category: "topdown",
-        label: "桌面俯视图",
+        category: "pattern",
+        label: "图案",
         items: [
-          asset("new", "topdown", "source-1", "2026-11-26T05:00:00Z"),
-          asset("old", "topdown", "source-1", "2026-11-26T04:00:00Z"),
+          asset("new", "pattern", "run-1", "2026-11-26T05:00:00Z"),
+          asset("old", "pattern", "run-1", "2026-11-26T04:00:00Z"),
         ],
         skipped: [],
       },
@@ -145,21 +139,21 @@ describe("duplicateLibraryAssets：只保留最新（范围 4）", () => {
     expect(stale.map((item) => item.id)).toEqual(["old"]);
   });
 
-  it("不同原图、不同类别彼此不算重复", () => {
+  it("不同运行、不同类别彼此不算重复", () => {
     const before = library([
       {
-        category: "topdown",
-        label: "桌面俯视图",
+        category: "pattern",
+        label: "图案",
         items: [
-          asset("a1", "topdown", "source-1", "2026-11-26T05:00:00Z"),
-          asset("a2", "topdown", "source-2", "2026-11-26T04:00:00Z"),
+          asset("a1", "pattern", "run-1", "2026-11-26T05:00:00Z"),
+          asset("a2", "pattern", "run-2", "2026-11-26T04:00:00Z"),
         ],
         skipped: [],
       },
       {
         category: "texture",
-        label: "基本纹理",
-        items: [asset("b1", "texture", "source-1", "2026-11-26T03:00:00Z")],
+        label: "纹理",
+        items: [asset("b1", "texture", "run-1", "2026-11-26T03:00:00Z")],
         skipped: [],
       },
     ]);
@@ -170,11 +164,11 @@ describe("duplicateLibraryAssets：只保留最新（范围 4）", () => {
   it("顺序颠倒时仍按生成时间留最新的一条", () => {
     const before = library([
       {
-        category: "topdown",
-        label: "桌面俯视图",
+        category: "pattern",
+        label: "图案",
         items: [
-          asset("old", "topdown", "source-1", "2026-11-26T04:00:00Z"),
-          asset("new", "topdown", "source-1", "2026-11-26T05:00:00Z"),
+          asset("old", "pattern", "run-1", "2026-11-26T04:00:00Z"),
+          asset("new", "pattern", "run-1", "2026-11-26T05:00:00Z"),
         ],
         skipped: [],
       },

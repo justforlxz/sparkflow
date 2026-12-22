@@ -23,8 +23,7 @@ export interface LibraryAsset {
   id: string;
   category: string;
   categoryLabel: string;
-  sourceAssetId: string;
-  sourceAssetIndex: number | null;
+  extractionRunId: string;
   width: number | null;
   height: number | null;
   url: string;
@@ -35,10 +34,9 @@ export interface LibraryAsset {
 /** 判定为不存在的条目（AC-LIB-11）：挂在对应组里，带模型原话。 */
 export interface SkippedItem {
   id: string;
+  extractionRunId: string;
   category: string;
   categoryLabel: string;
-  sourceAssetId: string;
-  sourceAssetIndex: number | null;
   reason: string;
 }
 
@@ -186,8 +184,7 @@ export async function extractAndWait(
   const response = await request.post(`/api/collections/${collection.id}/extractions`, {
     data: {
       sourceAssetIds: collection.assetIds,
-      categories: options.categories ?? ["topdown"],
-      requirement: "faithful",
+      categories: options.categories ?? ["pattern", "texture"],
       extraPrompt: options.extraPrompt,
     },
   });

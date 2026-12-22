@@ -72,32 +72,30 @@ test("AC-DEL2-1 AC-DEL2-4 单条删除：该格变「未提取」、别的格不
   request,
 }) => {
   await createGateway(request);
-  const collection = await createCollection(request, uniqueName("AC-DEL2-1"), 1);
-  await extractAndWait(request, collection, { categories: ["topdown", "texture"] });
+  const collection = await createCollection(request, uniqueName("AC-DEL2-1"), 2);
+  const run = await extractAndWait(request, collection, { categories: ["pattern", "texture"] });
 
   const before = await listLibrary(request, collection.id);
   expect(before.total).toBe(2);
-  const target = before.groups.find((group) => group.category === "topdown")?.items[0];
-  if (!target) throw new Error("提取没有产出桌面俯视图素材");
+  const target = before.groups.find((group) => group.category === "pattern")?.items[0];
+  if (!target) throw new Error("提取没有产出图案素材");
   const assetsBefore = await mediaAssetCount(collection.assetIds);
-  expect(assetsBefore).toBe(1);
+  expect(assetsBefore).toBe(2);
 
   await loginInBrowser(page);
   await page.goto(`/collections/${collection.id}`);
 
-  const card = page.locator(
-    `[data-testid="result-card"][data-source-asset-id="${collection.assetIds[0]}"]`,
-  );
+  const card = page.locator(`[data-testid="result-card"][data-run-id="${run.id}"]`);
   await expect(card.getByTestId("image-thumbnail")).toHaveCount(2);
   await expect(page.getByText("素材库 2 条")).toBeVisible();
 
   // 格子上直接删除：先二次确认，确认后这一格变「未提取」。
-  await card.locator('[data-testid="result-cell-delete"][data-category="topdown"]').click();
+  await card.locator('[data-testid="result-cell-delete"][data-category="pattern"]').click();
   await confirmDeletion(page, "将删除 1 条素材，5 秒内可以撤销。原图与资源夹不受影响。");
 
   // 被删的那一格变「未提取」，同卡的另一类还留着成品（AC-DEL2-1）。
   await expect(card.getByTestId("image-thumbnail")).toHaveCount(1);
-  const idle = card.locator('[data-testid="result-cell"][data-state="idle"][data-category="topdown"]');
+  const idle = card.locator('[data-testid="result-cell"][data-state="idle"][data-category="pattern"]');
   await expect(idle).toHaveText("未提取");
   await expect(
     card.locator('[data-testid="result-cell-delete"][data-category="texture"]'),
@@ -120,7 +118,7 @@ test("AC-DEL2-1 AC-DEL2-4 单条删除：该格变「未提取」、别的格不
 test("AC-DEL2-2 批量删除：勾选多条 → 确认弹窗 → 列表相应减少", async ({ page, request }) => {
   await createGateway(request);
   const collection = await createCollection(request, uniqueName("AC-DEL2-2"), 2);
-  await extractAndWait(request, collection, { categories: ["topdown"] });
+  await extractAndWait(request, collection, { categories: ["pattern", "texture"] });
   expect(await libraryTotal(request, collection.id)).toBe(2);
 
   await loginInBrowser(page);
@@ -138,10 +136,10 @@ test("AC-DEL2-2 批量删除：勾选多条 → 确认弹窗 → 列表相应减
   await results.getByTestId("result-delete-selected").click();
   await confirmDeletion(page, "将删除 2 条素材，5 秒内可以撤销。原图与资源夹不受影响。");
 
-  // 两张卡上的格子都变「未提取」（每张卡三类），顶部计数归零，勾选也清空。
+  // 同一张卡上的两格都变「未提取」，顶部计数归零，勾选也清空。
   await expect(results.getByTestId("image-thumbnail")).toHaveCount(0);
   for (const card of await results.getByTestId("result-card").all()) {
-    await expect(card.locator('[data-testid="result-cell"][data-state="idle"]')).toHaveCount(3);
+    await expect(card.locator('[data-testid="result-cell"][data-state="idle"]')).toHaveCount(2);
   }
   await expect(page.getByText("素材库 0 条")).toBeVisible();
   await expect(results.getByTestId("result-selection-count")).toHaveText("已选素材 0 条");
@@ -152,15 +150,13 @@ test("AC-DEL2-2 批量删除：勾选多条 → 确认弹窗 → 列表相应减
 
 test("AC-DEL2-3 5 秒内撤销：条目回到界面，服务端一直没有删", async ({ page, request }) => {
   await createGateway(request);
-  const collection = await createCollection(request, uniqueName("AC-DEL2-3"), 1);
-  await extractAndWait(request, collection, { categories: ["topdown", "texture"] });
+  const collection = await createCollection(request, uniqueName("AC-DEL2-3"), 2);
+  const run = await extractAndWait(request, collection, { categories: ["pattern", "texture"] });
 
   await loginInBrowser(page);
   await page.goto(`/collections/${collection.id}`);
 
-  const card = page.locator(
-    `[data-testid="result-card"][data-source-asset-id="${collection.assetIds[0]}"]`,
-  );
+  const card = page.locator(`[data-testid="result-card"][data-run-id="${run.id}"]`);
   await expect(card.getByTestId("image-thumbnail")).toHaveCount(2);
 
   await card.locator('[data-testid="result-cell-delete"][data-category="texture"]').click();
@@ -187,9 +183,9 @@ async function seedLegacyDuplicate(assetId: string): Promise<string> {
   try {
     await pool.query(
       `INSERT INTO "library_asset"
-         (id, collection_id, extraction_run_id, source_asset_id, category, storage_key,
+         (id, collection_id, extraction_run_id, category, storage_key,
           file_name, mime_type, width, height, sort_order, watermark_removed, watermark_note, created_at)
-       SELECT $1, collection_id, extraction_run_id, source_asset_id, category,
+       SELECT $1, collection_id, extraction_run_id, category,
               'library-assets/legacy/' || $1 || '.png',
               file_name, mime_type, width, height, sort_order, watermark_removed, watermark_note,
               created_at - interval '1 hour'
@@ -204,18 +200,18 @@ async function seedLegacyDuplicate(assetId: string): Promise<string> {
 
 test("只保留最新：改动前留下的重复产物只留最新一条", async ({ page, request }) => {
   await createGateway(request);
-  const collection = await createCollection(request, uniqueName("AC-DEL2-keep"), 1);
-  const run = await extractAndWait(request, collection, { categories: ["topdown"] });
+  const collection = await createCollection(request, uniqueName("AC-DEL2-keep"), 2);
+  const run = await extractAndWait(request, collection, { categories: ["pattern"] });
   expect(run.status).toBe("succeeded");
 
   const first = await listLibrary(request, collection.id);
-  const seed = first.groups.find((group) => group.category === "topdown")?.items[0];
+  const seed = first.groups.find((group) => group.category === "pattern")?.items[0];
   expect(seed).toBeDefined();
   await seedLegacyDuplicate(seed!.id);
 
   const before = await listLibrary(request, collection.id);
   expect(before.total).toBe(2);
-  const items = before.groups.find((group) => group.category === "topdown")?.items ?? [];
+  const items = before.groups.find((group) => group.category === "pattern")?.items ?? [];
   expect(items).toHaveLength(2);
   const newest = [...items].sort(
     (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
@@ -236,8 +232,8 @@ test("只保留最新：改动前留下的重复产物只留最新一条", async
 
   await expect.poll(() => libraryTotal(request, collection.id), { timeout: 15_000 }).toBe(1);
   const after = await listLibrary(request, collection.id);
-  const kept = after.groups.find((group) => group.category === "topdown")?.items ?? [];
-  expect(kept.map((item) => item.id)).toEqual([newest.id]);
+  const kept = after.groups.find((group) => group.category === "pattern")?.items ?? [];
+  expect(kept.map((item) => item.id)).toEqual([newest?.id]);
   // 清完之后没有重复可清：「只保留最新」回到不可点。
   await expect(results.getByTestId("result-keep-latest")).toBeDisabled();
 });

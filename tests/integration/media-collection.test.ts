@@ -399,10 +399,9 @@ test("AC-FIX-6 资源夹有运行中的提取时保存返回 CONFLICT 并说明�
     data: {
       collectionId: created.id,
       status: "queued",
-      requirement: "faithful",
-      categories: ["material"],
+      categories: ["pattern"],
       sourceAssetIds: [created.assets[0].id],
-      progress: { done: 0, total: 1 },
+      progress: { done: 0, total: 2 },
     },
   });
 

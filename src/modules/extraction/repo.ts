@@ -168,6 +168,31 @@ export async function listRunsByCollection(collectionId: string): Promise<Extrac
   return (rows as RawRunRow[]).map(toRunRecord);
 }
 
+/** 按 id 取一条运行：记录详情要读它的平面图与来源原图。 */
+export async function findRunById(runId: string): Promise<ExtractionRunRecord | null> {
+  const row = await getDb().extractionRun.findUnique({
+    where: { id: runId },
+    select: RUN_SELECT,
+  });
+  return row ? toRunRecord(row as RawRunRow) : null;
+}
+
+/**
+ * 删除一条运行（记录详情里的「删除这条记录」）：条目与素材由外键级联删除。
+ * 返回被删素材与平面图的 storage_key，调用方据此清理磁盘。
+ */
+export async function deleteRun(
+  runId: string,
+): Promise<{ storageKeys: string[]; flatImageKey: string | null } | null> {
+  const row = await getDb().extractionRun.findUnique({
+    where: { id: runId },
+    select: { flatImageKey: true, assets: { select: { storageKey: true } } },
+  });
+  if (!row) return null;
+  await getDb().extractionRun.delete({ where: { id: runId } });
+  return { storageKeys: row.assets.map((asset) => asset.storageKey), flatImageKey: row.flatImageKey };
+}
+
 /** 出队：最早的 queued 运行；条件更新即认领，并发时只有一条能把 queued 改成 running。 */
 export async function claimNextRun(now: Date): Promise<ExtractionRunRecord | null> {
   void now;

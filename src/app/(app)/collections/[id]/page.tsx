@@ -21,10 +21,11 @@ async function loadCollection(id: string): Promise<CollectionDetailView> {
 }
 
 /**
- * 资源夹详情：三栏工作区（原始材料 / 处理结果 / 提取设置，ADR 0012 第 4 条、MKACG-974）。
+ * 资源夹详情：工作台（照片 + 提取记录）+ 三步提取流程（AC-14-1 ~ AC-14-11）。
  *
- * 页面只取数：资源夹、提取运行、素材库。三栏里的交互、轮询与刷新在 `CollectionWorkspace`，
- * 「按原图一张卡」的派生读法在 `modules/extraction/results.ts`（纯函数）。
+ * 页面只取数：资源夹、提取运行、素材库。界面状态（工作台 / 提取 / 记录回看）与轮询在
+ * `CollectionWorkspace`；「一次运行 × 一张产物卡」的派生读法在
+ * `modules/extraction/record.ts`（纯函数）。
  *
  * 文案与发布已下线，`?view=publish` 入口一并删除（ADR 0012 第 3 条、MKACG-976）。
  */

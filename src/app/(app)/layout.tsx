@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { AppNav } from "@/components/shell/AppNav";
@@ -64,6 +65,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             <p className="truncate text-center font-medium text-ink min-[720px]:text-left">
               {user.name}
             </p>
+            {/* 设置页不在导航项里（AC-14-1.1），从侧栏底部进入。 */}
+            <Link
+              href="/settings"
+              data-testid="nav-settings"
+              className="block text-center text-footnote text-ink-secondary underline underline-offset-2 transition-colors hover:text-ink min-[720px]:text-left"
+            >
+              {SHELL_COPY.settingsLink}
+            </Link>
             <form action={logoutAction}>
               <button
                 type="submit"

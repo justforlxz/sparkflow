@@ -6,13 +6,13 @@
  *
  * `badge` 指向 `GET /api/stats` 返回的哪一项计数；没有计数的项为 `null`。
  *
- * ADR 0010 之后没有「创作任务」页：任务概念被提取运行取代，结果显示在资源夹详情里（MKACG-938）。
- * ADR 0012 第 3 条下线了文案与发布功能，导航里不再有「发布记录」项（MKACG-976）。
+ * ADR 0014 之后侧栏只留两个入口：资源库（总资源库照片池）与资源夹（一次提取的单位）。
+ * 「设置」不在导航里，从侧栏底部的文字链接进入（AC-14-1.1：`.side` 内导航项恰好 2 个）。
  */
-export type NavKey = "dashboard" | "collections" | "settings";
+export type NavKey = "library" | "collections";
 
-/** 侧栏计数取自统计接口的这两个字段（docs/prd/09 MUST 2、AC-09-5）。 */
-export type NavBadgeKey = "collections" | "pendingGeneration";
+/** 侧栏计数取自统计接口的这两个字段（docs/prd/09 MUST 2、AC-14-1.2）。 */
+export type NavBadgeKey = "pool" | "collections";
 
 export interface NavItem {
   key: NavKey;
@@ -22,10 +22,10 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: readonly NavItem[] = [
-  { key: "dashboard", href: "/", label: "工作台", badge: null },
-  // 「媒体资源夹」显示资源夹总数：必须与工作台统计一致（AC-09-5）。
-  { key: "collections", href: "/collections", label: "媒体资源夹", badge: "collections" },
-  { key: "settings", href: "/settings", label: "模型与 Agent 设置", badge: null },
+  // 「资源库」显示总资源库里的照片数（AC-14-1.2 的同一口径）。
+  { key: "library", href: "/", label: "资源库", badge: "pool" },
+  // 「资源夹」显示资源夹总数：必须与列表页的「共 N 个」一致（AC-14-1.2）。
+  { key: "collections", href: "/collections", label: "资源夹", badge: "collections" },
 ];
 
 export const SHELL_COPY = {
@@ -35,6 +35,8 @@ export const SHELL_COPY = {
   logout: "退出登录",
   logoutShort: "退出",
   currentUserLabel: "当前用户",
+  /** 侧栏底部的设置入口：不在导航项里（AC-14-1.1），但页面仍然可达。 */
+  settingsLink: "模型与 Agent 设置",
 } as const;
 
 /** 当前路径是否属于该导航项。`/` 只匹配自己，其余匹配自身与子路径。 */

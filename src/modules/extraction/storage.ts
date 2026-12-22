@@ -105,6 +105,19 @@ export const libraryAssetWriter: LibraryWriter = {
   writeFlat: writeFlatImage,
 };
 
+/** 由 storage_key 的扩展名反推 content-type（平面图没有单独的 mime 列）。 */
+export function mimeTypeOfStorageKey(storageKey: string): string {
+  const extension = path.extname(storageKey).slice(1).toLowerCase();
+  const known: Record<string, string> = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+    gif: "image/gif",
+  };
+  return known[extension] ?? "application/octet-stream";
+}
+
 /** 鉴权读取素材图片；文件缺失按 404 处理（与资源夹原图同一约定）。 */
 export async function readLibraryFile(storageKey: string): Promise<Buffer> {
   try {

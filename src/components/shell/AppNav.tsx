@@ -14,14 +14,14 @@ import { NAV_ITEMS, isNavActive, type NavBadgeKey, type NavKey } from "./navigat
  *    所以图标模式下导航仍然可点、可被读屏软件读出来。
  */
 const ICON_PATHS: Record<NavKey, ReactNode> = {
-  dashboard: <path d="M3 10.5 12 3l9 7.5M5.5 9.5V21h13V9.5" />,
-  collections: <path d="M4 6.5h6l2 2.5h8V19H4V6.5Z" />,
-  settings: (
+  library: (
     <>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 3v2.5M12 18.5V21M4.2 7.5l2.2 1.3M17.6 15.2l2.2 1.3M4.2 16.5l2.2-1.3M17.6 8.8l2.2-1.3" />
+      <rect x="3" y="4.5" width="18" height="15" rx="2" />
+      <path d="m6 16 4-4.5 3 3 2.5-2.5L20 16" />
+      <circle cx="9" cy="9" r="1.2" />
     </>
   ),
+  collections: <path d="M4 6.5h6l2 2.5h8V19H4V6.5Z" />,
 };
 
 export interface AppNavProps {

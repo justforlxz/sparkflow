@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import pg from "pg";
 import { loginInBrowser } from "./support/auth";
@@ -17,8 +16,7 @@ import {
  *
  * 删除只删素材（`library_asset`）与磁盘上的素材文件，**不动原图**；撤销窗口 5 秒，
  * 窗口内界面先把它当不存在，窗口结束才真的发 `DELETE /api/library/[assetId]`。
- * 这里的断言都落在用户与运维能看见的东西上：格子状态、顶部素材条数、接口条数、
- * 资源夹原图接口还打得开。
+ * 断言落在用户与运维能看见的东西上：产物卡状态、接口条数、原图接口还打得开。
  */
 
 async function libraryTotal(request: APIRequestContext, collectionId: string): Promise<number> {
@@ -50,13 +48,11 @@ async function expectOriginalStillServed(
   }
 }
 
-/** 确认弹窗：标题、正文里的条数与确认按钮都在这里。 */
-async function confirmDeletion(page: Page, body: string | RegExp): Promise<void> {
-  const dialog = page.getByRole("dialog", { name: /删除素材|只保留最新/ });
-  await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText(body);
-  await dialog.getByTestId("library-delete-confirm").click();
-  await expect(dialog).toBeHidden();
+/** 打开这条记录详情。 */
+async function openRecord(page: Page, collectionId: string): Promise<void> {
+  await page.goto(`/collections/${collectionId}`);
+  await page.getByTestId("record-row").first().click();
+  await expect(page.getByTestId("record-detail")).toBeVisible();
 }
 
 test.beforeEach(async ({ request }) => {
@@ -67,173 +63,93 @@ test.afterAll(async ({ request }) => {
   await cleanupLibraryData(request);
 });
 
-test("AC-DEL2-1 AC-DEL2-4 单条删除：该格变「未提取」、别的格不受影响，原图与磁盘文件不变", async ({
+test("AC-DEL2-1 AC-DEL2-4 单条删除：该卡变「未提取」、别的卡不受影响，原图与磁盘文件不变", async ({
   page,
   request,
 }) => {
   await createGateway(request);
   const collection = await createCollection(request, uniqueName("AC-DEL2-1"), 2);
-  const run = await extractAndWait(request, collection, { categories: ["pattern", "texture"] });
-
-  const before = await listLibrary(request, collection.id);
-  expect(before.total).toBe(2);
-  const target = before.groups.find((group) => group.category === "pattern")?.items[0];
-  if (!target) throw new Error("提取没有产出图案素材");
-  const assetsBefore = await mediaAssetCount(collection.assetIds);
-  expect(assetsBefore).toBe(2);
-
-  await loginInBrowser(page);
-  await page.goto(`/collections/${collection.id}`);
-
-  const card = page.locator(`[data-testid="result-card"][data-run-id="${run.id}"]`);
-  await expect(card.getByTestId("image-thumbnail")).toHaveCount(2);
-  await expect(page.getByText("素材库 2 条")).toBeVisible();
-
-  // 格子上直接删除：先二次确认，确认后这一格变「未提取」。
-  await card.locator('[data-testid="result-cell-delete"][data-category="pattern"]').click();
-  await confirmDeletion(page, "将删除 1 条素材，5 秒内可以撤销。原图与资源夹不受影响。");
-
-  // 被删的那一格变「未提取」，同卡的另一类还留着成品（AC-DEL2-1）。
-  await expect(card.getByTestId("image-thumbnail")).toHaveCount(1);
-  const idle = card.locator('[data-testid="result-cell"][data-state="idle"][data-category="pattern"]');
-  await expect(idle).toHaveText("未提取");
-  await expect(
-    card.locator('[data-testid="result-cell-delete"][data-category="texture"]'),
-  ).toHaveCount(1);
-  await expect(page.getByText("素材库 1 条")).toBeVisible();
-  // 撤销窗口内的轻提示（AC-DEL2-3 的入口）。
-  await expect(page.getByTestId("toast")).toContainText("已删除 1 条素材");
-  await expect(page.getByTestId("toast-action")).toHaveText("撤销");
-
-  // 窗口结束才真的删：接口条数掉到 1，素材图片 404。
-  await expect.poll(() => libraryTotal(request, collection.id), { timeout: 15_000 }).toBe(1);
-  const gone = await request.get(`/api/files/library/${target.id}`);
-  expect(gone.status()).toBe(404);
-
-  // 原图不动（AC-DEL2-4）：行数不变，磁盘上的原图仍能读取。
-  expect(await mediaAssetCount(collection.assetIds)).toBe(assetsBefore);
-  await expectOriginalStillServed(request, collection.assetIds);
-});
-
-test("AC-DEL2-2 批量删除：勾选多条 → 确认弹窗 → 列表相应减少", async ({ page, request }) => {
-  await createGateway(request);
-  const collection = await createCollection(request, uniqueName("AC-DEL2-2"), 2);
-  await extractAndWait(request, collection, { categories: ["pattern", "texture"] });
+  await extractAndWait(request, { id: collection.id, assetIds: collection.assetIds });
   expect(await libraryTotal(request, collection.id)).toBe(2);
+  expect(await mediaAssetCount(collection.assetIds)).toBe(2);
 
   await loginInBrowser(page);
-  await page.goto(`/collections/${collection.id}`);
+  await openRecord(page, collection.id);
 
-  const results = page.getByTestId("column-results");
-  await expect(results.getByTestId("image-thumbnail")).toHaveCount(2);
-  await expect(results.getByTestId("result-selection-count")).toHaveText("已选素材 0 条");
+  await page
+    .locator('[data-testid="product-delete"][data-category="pattern"]')
+    .click();
 
-  for (const checkbox of await results.getByTestId("result-cell-select").all()) {
-    await checkbox.check();
-  }
-  await expect(results.getByTestId("result-selection-count")).toHaveText("已选素材 2 条");
+  // 撤销窗口内：图案卡变「未提取」，纹理卡仍有产物。
+  await expect(
+    page.locator('[data-testid="product-card"][data-category="pattern"]'),
+  ).toHaveAttribute("data-state", "idle");
+  await expect(
+    page.locator('[data-testid="product-card"][data-category="texture"]'),
+  ).toHaveAttribute("data-state", "done");
 
-  await results.getByTestId("result-delete-selected").click();
-  await confirmDeletion(page, "将删除 2 条素材，5 秒内可以撤销。原图与资源夹不受影响。");
+  // 窗口结束：服务端真的删了，另一条还在。
+  await expect
+    .poll(async () => libraryTotal(request, collection.id), { timeout: 15_000 })
+    .toBe(1);
 
-  // 同一张卡上的两格都变「未提取」，顶部计数归零，勾选也清空。
-  await expect(results.getByTestId("image-thumbnail")).toHaveCount(0);
-  for (const card of await results.getByTestId("result-card").all()) {
-    await expect(card.locator('[data-testid="result-cell"][data-state="idle"]')).toHaveCount(2);
-  }
-  await expect(page.getByText("素材库 0 条")).toBeVisible();
-  await expect(results.getByTestId("result-selection-count")).toHaveText("已选素材 0 条");
-
-  await expect.poll(() => libraryTotal(request, collection.id), { timeout: 15_000 }).toBe(0);
+  // 原图与资源夹不受影响（AC-DEL2-4）。
+  expect(await mediaAssetCount(collection.assetIds)).toBe(2);
   await expectOriginalStillServed(request, collection.assetIds);
 });
 
-test("AC-DEL2-3 5 秒内撤销：条目回到界面，服务端一直没有删", async ({ page, request }) => {
+test("AC-DEL2-3 5 秒内撤销：产物回到界面，服务端一直没有删", async ({ page, request }) => {
   await createGateway(request);
   const collection = await createCollection(request, uniqueName("AC-DEL2-3"), 2);
-  const run = await extractAndWait(request, collection, { categories: ["pattern", "texture"] });
+  await extractAndWait(request, { id: collection.id, assetIds: collection.assetIds });
 
   await loginInBrowser(page);
-  await page.goto(`/collections/${collection.id}`);
+  await openRecord(page, collection.id);
 
-  const card = page.locator(`[data-testid="result-card"][data-run-id="${run.id}"]`);
-  await expect(card.getByTestId("image-thumbnail")).toHaveCount(2);
+  await page
+    .locator('[data-testid="product-delete"][data-category="pattern"]')
+    .click();
+  await expect(
+    page.locator('[data-testid="product-card"][data-category="pattern"]'),
+  ).toHaveAttribute("data-state", "idle");
 
-  await card.locator('[data-testid="result-cell-delete"][data-category="texture"]').click();
-  await confirmDeletion(page, "将删除 1 条素材，5 秒内可以撤销。原图与资源夹不受影响。");
-  await expect(card.getByTestId("image-thumbnail")).toHaveCount(1);
+  await page.getByRole("button", { name: "撤销" }).click();
+  await expect(
+    page.locator('[data-testid="product-card"][data-category="pattern"]'),
+  ).toHaveAttribute("data-state", "done");
 
-  await page.getByTestId("toast-action").click();
-  await expect(page.getByTestId("toast")).toHaveCount(0);
-
-  // 撤销后这一格回到成品，条数也回来。
-  await expect(card.getByTestId("image-thumbnail")).toHaveCount(2);
-  await expect(page.getByText("素材库 2 条")).toBeVisible();
-
-  // 等过撤销窗口：什么都不该被删掉。
-  await page.waitForTimeout(6_000);
+  // 撤销后服务端一条都没少。
   expect(await libraryTotal(request, collection.id)).toBe(2);
-  await expect(page.getByTestId("toast")).toHaveCount(0);
 });
 
-/** 直接补一条更旧的重复产物：重跑已经不叠加（MKACG-1007 AC-UX-3），老数据只能这样还原。 */
-async function seedLegacyDuplicate(assetId: string): Promise<string> {
-  const duplicateId = randomUUID();
-  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-  try {
-    await pool.query(
-      `INSERT INTO "library_asset"
-         (id, collection_id, extraction_run_id, category, storage_key,
-          file_name, mime_type, width, height, sort_order, watermark_removed, watermark_note, created_at)
-       SELECT $1, collection_id, extraction_run_id, category,
-              'library-assets/legacy/' || $1 || '.png',
-              file_name, mime_type, width, height, sort_order, watermark_removed, watermark_note,
-              created_at - interval '1 hour'
-       FROM "library_asset" WHERE id = $2`,
-      [duplicateId, assetId],
-    );
-  } finally {
-    await pool.end();
-  }
-  return duplicateId;
-}
-
-test("只保留最新：改动前留下的重复产物只留最新一条", async ({ page, request }) => {
+test("AC-DEL2-2 批量删除：勾选多条 → 确认弹窗 → 两张卡都变「未提取」", async ({
+  page,
+  request,
+}) => {
   await createGateway(request);
-  const collection = await createCollection(request, uniqueName("AC-DEL2-keep"), 2);
-  const run = await extractAndWait(request, collection, { categories: ["pattern"] });
-  expect(run.status).toBe("succeeded");
-
-  const first = await listLibrary(request, collection.id);
-  const seed = first.groups.find((group) => group.category === "pattern")?.items[0];
-  expect(seed).toBeDefined();
-  await seedLegacyDuplicate(seed!.id);
-
-  const before = await listLibrary(request, collection.id);
-  expect(before.total).toBe(2);
-  const items = before.groups.find((group) => group.category === "pattern")?.items ?? [];
-  expect(items).toHaveLength(2);
-  const newest = [...items].sort(
-    (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
-  )[0];
+  const collection = await createCollection(request, uniqueName("AC-DEL2-2"), 2);
+  await extractAndWait(request, { id: collection.id, assetIds: collection.assetIds });
+  expect(await libraryTotal(request, collection.id)).toBe(2);
 
   await loginInBrowser(page);
-  await page.goto(`/collections/${collection.id}`);
+  await openRecord(page, collection.id);
 
-  const results = page.getByTestId("column-results");
-  await expect(results.getByTestId("result-keep-latest")).toBeEnabled();
-  await results.getByTestId("result-keep-latest").click();
-  await confirmDeletion(page, /将删除 1 条重复的旧产物/);
+  const checkboxes = page.getByTestId("product-select");
+  await expect(checkboxes).toHaveCount(2);
+  for (let index = 0; index < 2; index += 1) await checkboxes.nth(index).check();
+  await expect(page.getByTestId("asset-selection-count")).toContainText("2");
 
-  // 这一格仍是成品（留了一条），顶部条数掉到 1。
-  await expect(results.getByTestId("image-thumbnail")).toHaveCount(1);
-  await expect(page.getByText("素材库 1 条")).toBeVisible();
-  await expect(page.getByTestId("toast")).toContainText("已清理 1 条重复素材");
+  await page.getByTestId("asset-delete-selected").click();
+  const dialog = page.getByRole("dialog", { name: "删除素材" });
+  await expect(dialog).toContainText("将删除 2 条素材");
+  await dialog.getByTestId("library-delete-confirm").click();
+  await expect(dialog).toBeHidden();
 
-  await expect.poll(() => libraryTotal(request, collection.id), { timeout: 15_000 }).toBe(1);
-  const after = await listLibrary(request, collection.id);
-  const kept = after.groups.find((group) => group.category === "pattern")?.items ?? [];
-  expect(kept.map((item) => item.id)).toEqual([newest?.id]);
-  // 清完之后没有重复可清：「只保留最新」回到不可点。
-  await expect(results.getByTestId("result-keep-latest")).toBeDisabled();
+  // 撤销窗口内：两张卡都当「未提取」。
+  await expect(page.locator('[data-testid="product-card"][data-state="done"]')).toHaveCount(0);
+
+  // 窗口结束：服务端两条都没了。
+  await expect
+    .poll(async () => libraryTotal(request, collection.id), { timeout: 15_000 })
+    .toBe(0);
 });

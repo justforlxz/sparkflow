@@ -200,6 +200,7 @@ export function CollectionDialog({ mode, collection }: CollectionDialogProps) {
     <>
       <button
         type="button"
+        data-testid={mode === "create" ? "collection-create" : "collection-edit"}
         onClick={openDialog}
         className={buttonClass({ variant: mode === "create" ? "primary" : "secondary" })}
       >

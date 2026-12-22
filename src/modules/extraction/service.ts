@@ -14,11 +14,12 @@ import { requireEnabled } from "@/modules/feature-flags/service";
 import { listGatewayViews } from "@/modules/gateway/service";
 import { getCollection, collectionExists } from "@/modules/media-collection/service";
 import { scaleImage } from "@/modules/media-collection/thumbnails";
+import { EXTRACTION_ACTIVE_STATUSES } from "./constants";
 import { EXTRACTION_CATEGORIES, findCategory } from "./categories";
 import * as repo from "./repo";
 import type { CreateExtractionInput } from "./schema";
 import { assertSourceCount } from "./source-count";
-import { readLibraryFile, removeLibraryFile } from "./storage";
+import { mimeTypeOfStorageKey, readLibraryFile, removeLibraryFile } from "./storage";
 import type { ExtractionProgress } from "./types";
 import { toExtractionRunView, toLibraryView, type ExtractionRunView, type LibraryView } from "./view";
 
@@ -132,6 +133,48 @@ export async function deleteLibraryAsset(assetId: string): Promise<void> {
   if (!deleted) throw AppError.notFound("素材不存在");
   // 只删这一张的文件：同一次运行里的其它素材不受影响。磁盘清理尽力而为，文件不在了也算成功。
   await removeLibraryFile(deleted.storageKey);
+}
+
+/**
+ * 鉴权读取一条运行的融合平面图（记录详情与第二步预览）。
+ * 平面图不是素材：它挂在 `extraction_run.flat_image_key` 上，没有类别，也没有 library_asset 行。
+ */
+export async function getRunFlatImage(runId: string): Promise<LibraryBytes> {
+  const run = await repo.findRunById(runId);
+  if (!run?.flatImageKey) throw AppError.notFound("平面图不存在");
+
+  return {
+    bytes: await readLibraryFile(run.flatImageKey),
+    mimeType: mimeTypeOfStorageKey(run.flatImageKey),
+  };
+}
+
+/**
+ * 删除一条提取记录（`DELETE /api/collections/[id]/extractions/[runId]`）：
+ * 运行、条目与素材由外键级联删除，磁盘上的素材与平面图一并清理。
+ *
+ * 三道保护：
+ * 1. 记录必须存在，且确实属于路径里的资源夹（`collectionId`）；
+ * 2. 排队/执行中的运行不许删 —— worker 已经写盘，随后写库会外键失败，
+ *    磁盘上留下 `library-assets/<runId>/` 孤儿目录（与 `assertCollectionMutable` 同一口径）；
+ * 3. 删除按 storage_key 清理磁盘，平面图也一起清。
+ */
+export async function deleteExtractionRun(
+  runId: string,
+  collectionId: string,
+): Promise<void> {
+  const run = await repo.findRunById(runId);
+  if (!run || run.collectionId !== collectionId) throw AppError.notFound("提取记录不存在");
+  if ((EXTRACTION_ACTIVE_STATUSES as readonly string[]).includes(run.status)) {
+    throw new AppError("CONFLICT", "提取还在进行中，等它跑完再删除这条记录", {
+      details: { code: "EXTRACTION_BUSY", status: run.status },
+    });
+  }
+
+  const deleted = await repo.deleteRun(runId);
+  if (!deleted) throw AppError.notFound("提取记录不存在");
+  for (const storageKey of deleted.storageKeys) await removeLibraryFile(storageKey);
+  if (deleted.flatImageKey) await removeLibraryFile(deleted.flatImageKey);
 }
 
 /** 鉴权读取素材图片；`width` 有值时当场缩放成缩略图。 */

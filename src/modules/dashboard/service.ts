@@ -15,6 +15,7 @@ import { cache } from "react";
 import {
   countCollections,
   countDraftCollections,
+  countPoolAssets,
   listRecentCollections,
 } from "@/modules/media-collection/service";
 import { assembleStats, type DashboardStats } from "./assemble";
@@ -23,8 +24,9 @@ import { RECENT_COLLECTIONS_LIMIT } from "./constants";
 /** 侧栏计数的来源（docs/prd/09 MUST 2）：与工作台前两项统计是同一份数据。
  *  字段名与 `NAV_ITEMS` 的 `badge` 一一对应，见 `src/components/shell/navigation.ts`。 */
 export interface NavCounts {
+  /** 总资源库里的照片数：侧栏「资源库」入口的计数（AC-14-1.2）。 */
+  pool: number;
   collections: number;
-  pendingGeneration: number;
 }
 
 /**
@@ -33,11 +35,8 @@ export interface NavCounts {
  * 缓存只在服务端渲染的请求作用域内生效；接口路由等无渲染上下文的调用照常每次执行。
  */
 const loadNavCounts = cache(async (): Promise<NavCounts> => {
-  const [collections, pendingGeneration] = await Promise.all([
-    countCollections(),
-    countDraftCollections(),
-  ]);
-  return { collections, pendingGeneration };
+  const [pool, collections] = await Promise.all([countPoolAssets(), countCollections()]);
+  return { pool, collections };
 });
 
 export async function getNavCounts(): Promise<NavCounts> {
@@ -47,10 +46,11 @@ export async function getNavCounts(): Promise<NavCounts> {
 export async function getDashboardStats(): Promise<DashboardStats> {
   // 两项互不依赖，并发发出；每一项都是一次聚合查询或一次带 limit 的列表查询。
   // 两个数字复用侧栏那两份按请求缓存的计数，同一次渲染不会查两遍。
-  const [nav, recentCollections] = await Promise.all([
+  const [nav, pendingGeneration, recentCollections] = await Promise.all([
     loadNavCounts(),
+    countDraftCollections(),
     listRecentCollections(RECENT_COLLECTIONS_LIMIT),
   ]);
 
-  return assembleStats({ ...nav, recentCollections });
+  return assembleStats({ ...nav, pendingGeneration, recentCollections });
 }

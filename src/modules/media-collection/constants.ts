@@ -41,35 +41,14 @@ export const DEFAULT_THUMBNAIL_WIDTH = 400;
 export const MAX_THUMBNAIL_WIDTH = 1600;
 
 export const COLLECTION_COPY = {
-  listTitle: "媒体资源夹",
-  listSubtitle: "把一次素材收集归档成资源夹，后续所有创作都基于它进行。",
-  emptyList: "还没有媒体资源夹。先建一个，把收集到的图片和来源信息存进来。",
-  emptySearch: "没有匹配的资源夹。换个关键词或清空筛选试试。",
-  /** 0 张图时的引导态：说明「先建夹后收集素材」是正常路径，并指出下一步做什么（AC-01-2）。 */
-  emptyAssets: "这个资源夹还没有原始图片。",
-  emptyAssetsHint: "先点「添加」把收集到的图片上传进来，之后再发起一键提取。",
   createAction: "新建媒体资源夹",
   editAction: "编辑",
-  deleteAction: "删除",
   saveAction: "保存",
   cancelAction: "取消",
   addImagesLabel: "添加图片",
-  assetTab: "原始素材",
-  sourceSection: "来源信息",
-  imagesSection: "原始图片",
-  deleteConfirmTitle: "删除这个资源夹？",
-  deleteConfirmAction: "确认删除",
-  deletingLabel: "删除中…",
-  deleteConfirmBody:
-    "删除后，它的提取运行与素材会一并删除。原始图片仍留在总资源库，不会被删除。此操作不可撤销。",
   assetStateSaved: "已保存",
   assetStatePendingAdd: "待添加",
   assetStatePendingRemove: "待移除",
   undoRemove: "撤销移除",
   dropPending: "取消添加",
-  searchPlaceholder: "按名称、来源标题或链接搜索",
-  statusFilterLabel: "状态",
-  allStatuses: "全部状态",
-  searchAction: "搜索",
-  notFoundSource: "未填写",
 } as const;

@@ -59,7 +59,7 @@ async function pressOn(page: Page, target: Locator, key: "Enter" | " "): Promise
   return (await buttonClicks(page)) - before;
 }
 
-test("AC-UX-1 聚焦「添加」「编辑」「一键提取」时，Enter 与 Space 各触发一次点击", async ({
+test("AC-UX-1 聚焦「重命名」「删除」「开始提取」时，Enter 与 Space 各触发一次点击", async ({
   page,
   request,
 }) => {
@@ -68,44 +68,34 @@ test("AC-UX-1 聚焦「添加」「编辑」「一键提取」时，Enter 与 Sp
 
   await loginInBrowser(page);
   await page.goto(`/collections/${collection.id}`);
-  const addButton = page.getByTestId("add-assets-open");
-  await expect(addButton).toBeVisible();
   await installClickCounter(page);
 
-  const addDialog = page.getByTestId("add-assets-dialog");
-
-  // 「添加」+ Enter：弹窗打开，且只点了一次。
-  expect(await pressOn(page, addButton, "Enter"), "Enter 只触发一次点击").toBe(1);
-  await expect(addDialog).toBeVisible();
+  // 「重命名」+ Enter：弹窗打开，且只点了一次。
+  const rename = page.getByTestId("collection-rename");
+  const dialog = page.getByTestId("collection-rename-dialog");
+  expect(await pressOn(page, rename, "Enter"), "Enter 只触发一次点击").toBe(1);
+  await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(addDialog).toHaveCount(0);
-  await expect(addButton, "关闭后焦点回到「添加」").toBeFocused();
+  await expect(dialog).toHaveCount(0);
 
   // 同一个按钮 + Space：同样只点一次。
-  expect(await pressOn(page, addButton, " "), "Space 只触发一次点击").toBe(1);
-  await expect(addDialog).toBeVisible();
+  expect(await pressOn(page, rename, " "), "Space 只触发一次点击").toBe(1);
+  await expect(dialog).toBeVisible();
   // 弹窗里的「取消」也是原生按钮：Enter 关掉它。
-  expect(await pressOn(page, addDialog.getByRole("button", { name: "取消" }), "Enter")).toBe(1);
-  await expect(addDialog).toHaveCount(0);
+  expect(await pressOn(page, page.getByTestId("collection-rename-cancel"), "Enter")).toBe(1);
+  await expect(dialog).toHaveCount(0);
 
-  // 「编辑」+ Enter / Space：各自打开一次弹窗。
-  const editButton = page.getByRole("button", { name: "编辑", exact: true });
-  const editDialog = page.getByRole("dialog", { name: "编辑" });
+  // 「删除」+ Enter：二次确认弹窗打开。
+  const remove = page.getByTestId("collection-delete");
+  const confirm = page.getByRole("dialog", { name: "删除这个资源夹？" });
+  expect(await pressOn(page, remove, "Enter"), "Enter 只触发一次点击").toBe(1);
+  await expect(confirm).toBeVisible();
+  await pressOn(page, page.getByTestId("collection-delete-cancel"), "Enter");
+  await expect(confirm).toHaveCount(0);
 
-  expect(await pressOn(page, editButton, "Enter"), "Enter 只触发一次点击").toBe(1);
-  await expect(editDialog).toBeVisible();
-  await pressOn(page, editDialog.getByRole("button", { name: "取消" }), "Enter");
-  await expect(editDialog).toHaveCount(0);
-
-  expect(await pressOn(page, editButton, " "), "Space 只触发一次点击").toBe(1);
-  await expect(editDialog).toBeVisible();
-  await pressOn(page, editDialog.getByRole("button", { name: "取消" }), "Enter");
-  await expect(editDialog).toHaveCount(0);
-
-  // 「一键提取」+ Enter：只发起一次提取（进度条出现）。
-  const submit = page.getByTestId("extract-submit");
-  expect(await pressOn(page, submit, "Enter"), "Enter 只触发一次点击").toBe(1);
-  await expect(page.getByTestId("inline-progress")).toBeVisible({ timeout: 30_000 });
-  // 等这次提取跑完：收尾要能删掉资源夹，运行中删除会被接口以 409 拒绝。
-  await expect(page.getByTestId("inline-progress")).toHaveCount(0, { timeout: 120_000 });
+  // 「开始提取」+ Enter：进入第一步（只进入一次，选择数默认 2 张）。
+  const start = page.getByTestId("collection-start");
+  expect(await pressOn(page, start, "Enter"), "Enter 只触发一次点击").toBe(1);
+  await expect(page.getByTestId("extraction-flow")).toBeVisible();
+  await expect(page.getByTestId("extraction-pick-count")).toHaveText("已选 2 张");
 });

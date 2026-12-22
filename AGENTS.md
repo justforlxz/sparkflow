@@ -65,3 +65,13 @@ tests/e2e/          # 端到端验收
 - 不要为几乎不会发生的并发/安全边界引入额外机制（需要时先提出，由 PL 决定）。
 - 不要引入演示数据、占位数字或 mock 兜底逻辑。
 - 不要跳过迁移、不要手改数据库结构。
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

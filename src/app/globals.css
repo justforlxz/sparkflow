@@ -10,6 +10,9 @@
  * 3. 变量与用途的对照表在 `docs/design/tokens.md`，两处必须一一对应（AC-D-2）。
  */
 :root {
+  /* 单一浅色主题（AC-14-11.2）：没有深色主题，也没有主题切换控件；html 不写 data-theme。 */
+  color-scheme: light;
+
   /* 表面：页面底色、卡片、次级填充、分隔线与控件边框 */
   --bg: #f6f7f9;
   --panel: #ffffff;

@@ -106,6 +106,25 @@ describe("AC-14-7 四方连续判定", () => {
     }
   });
 
+  it("AC-SEAM-1 原始比值落在 (4.0, 4.05) 时判定不通过，score 仍展示为 4", () => {
+    // 整幅图是纯色 100，只有最右一列按行抬高：
+    // - 内部相邻差只有每采样行末尾那一处，25 个非零样本散在 2975 个样本里，99 分位仍是 0，
+    //   基准落到下限 4；
+    // - 接缝落差 = (80×48 + 20×49) ÷ 3 ÷ 100 = 16.0666…，原始比值 4.01666…，
+    //   保留一位小数的展示值恰好是 4。拿展示值去比较，这张图会被判成可平铺。
+    const base: Rgb = [100, 100, 100];
+    const img = makeImage(120, 100, (x, y) => {
+      if (x !== 119) return base;
+      const bump: Rgb = y >= 40 && y < 60 ? [16, 16, 17] : [16, 16, 16];
+      return [base[0] + bump[0], base[1] + bump[1], base[2] + bump[2]];
+    });
+
+    const result = evaluateSeam(img);
+
+    expect(result.pass).toBe(false);
+    expect(result.score).toBe(4);
+  });
+
   it("AC-14-7 纯色图不会因除零得出 NaN", () => {
     const img = makeImage(16, 16, () => [120, 120, 120]);
 

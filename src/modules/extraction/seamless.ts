@@ -22,7 +22,10 @@ const BASE_FLOOR = 4;
 const BASE_ROW_STEP = 4;
 
 export interface SeamResult {
-  /** 接缝落差 ÷ 基准，保留一位小数。不大于 `SEAM_THRESHOLD` 即可平铺。 */
+  /**
+   * 接缝落差 ÷ 基准，保留一位小数，**只用于展示**。
+   * 是否可平铺看 `pass`，不能用这个取整值反推。
+   */
   score: number;
   pass: boolean;
 }
@@ -96,8 +99,11 @@ export function evaluateSeam(pixels: RawPixels): SeamResult {
     inner.length === 0 ? 0 : inner[Math.min(inner.length - 1, Math.floor(inner.length * 0.99))];
   const base = Math.max(percentile, BASE_FLOOR);
 
-  const score = Math.round((seam / base) * 10) / 10;
-  return { score, pass: score <= SEAM_THRESHOLD };
+  const ratio = seam / base;
+  // 判定用未取整的原始比值：取整只是展示，不参与比较。
+  // 先取整再比较会让落在 (4.0, 4.05) 的比值被舍成 4.0 而误判为可平铺。
+  const score = Math.round(ratio * 10) / 10;
+  return { score, pass: ratio <= SEAM_THRESHOLD };
 }
 
 /** 从图片文件字节判定；缩放上限 512 只为控制计算量，不影响接缝性质。 */

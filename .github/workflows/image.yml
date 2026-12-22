@@ -1,0 +1,62 @@
+name: Image
+
+# 容器镜像：main 与版本 tag 推 GHCR，PR 上只构建验证 Dockerfile 可构建。
+# 与 ci.yml 的 ci-${{ github.ref }} 分组不同，两组互不取消。
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+# 推 GHCR 需要 packages: write；代码本身只读。
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  # PR 上重复推送可以互相取消；main 与 tag 的构建要完整跑完再推。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    name: 构建镜像（PR 只构建不推送）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 准备 Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # PR 来自 fork 时拿不到 secrets，且 PR 本来就不推送，所以只在非 PR 事件登录。
+      - name: 登录 GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 镜像标签集中在这里算：main 推 latest 与 sha-<前 7 位>；tag vX.Y.Z 推 vX.Y.Z 与 X.Y 与 latest。
+      - name: 计算镜像标签
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/justforlxz/sparkflow
+          tags: |
+            type=sha,format=short,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            type=raw,value=latest,enable=${{ github.event_name == 'push' }}
+            type=semver,pattern=v{{version}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: 构建并推送
+        uses: docker/build-push-action@v7
+        with:
+          # 不写 context / file：用默认的 Git context，省掉一次 checkout。
+          # 写 context: . 会切到路径 context，没有 checkout 时目录是空的，读不到 Dockerfile。
+          # 集群节点是 amd64。
+          platforms: linux/amd64
+          # PR 事件不写 registry，只验证 Dockerfile 可构建。
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max

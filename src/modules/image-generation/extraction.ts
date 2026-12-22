@@ -18,8 +18,9 @@
  *    `watermark.ts` 与它的安全检测保留为兜底，只在单测显式注入时才执行。
  *
  * 第一段（融合）在本文件开头跑：先把这次选中的 2 到 5 张原图读图写成一段描述、再按描述重绘成
- * 一张平面图（`fusion.ts`）；失败即整次运行失败，不进入下面的逐类派生（AC-14-4）。派生阶段的重绘
- * 参考目前仍是第一张原图 —— 换成平面图属 MKACG-1052 的派生链路。
+ * 一张平面图（`fusion.ts`）；失败即整次运行失败，不进入下面的逐类派生（AC-14-4）。
+ * 第二段（派生）的重绘参考**只有平面图**，不再看任何一张原图（AC-14-5.2）；每张产物都要做
+ * 四方连续判定，结论随产物一起交回（AC-14-7.6、AC-14-8.1）。
  */
 import { logger } from "@/lib/logger";
 import { StageError } from "@/lib/job-failure";
@@ -35,6 +36,7 @@ import { buildExistencePrompt, deriveExtractionSize, parseExistenceVerdict } fro
 import { WATERMARK_NOTES, type WatermarkRemovalResult } from "./watermark";
 import { IMAGE_ERROR_CODES } from "./adapters/types";
 import { EXTRACTION_ERROR_CODES, LIBRARY_COPY } from "@/modules/extraction/constants";
+import { evaluateSeamOfBuffer, type SeamResult } from "@/modules/extraction/seamless";
 import type {
   ExtractedImage,
   ExtractionContext,
@@ -65,6 +67,11 @@ export interface ExtractionHandlerDeps {
    * （AC-WM-4）。
    */
   watermark?: (bytes: Buffer) => Promise<WatermarkRemovalResult>;
+  /**
+   * 单测注入：跳过 sharp 的四方连续判定。判定口径本身由 `seamless.test.ts` 锁；
+   * 不传时用 `evaluateSeamOfBuffer` 读产物的真实像素（AC-14-7.6）。
+   */
+  seam?: (bytes: Buffer) => Promise<SeamResult>;
   /** 单测注入：跳过 sharp，直接给出原图像素尺寸。 */
   readSize?: (bytes: Buffer) => Promise<{ width: number; height: number }>;
 }
@@ -222,6 +229,29 @@ async function prepareSource(
 }
 
 /**
+ * 四方连续判定：读产物本身的像素，不许写死常量或估算（AC-14-7.6）。
+ *
+ * 判定失败**不阻断**提取：产物已经生成、能下载，只是没有判定结论（两列为空）。
+ * 让一次解码异常把已经拿到的产物丢掉，比「没有判定」更糟（AC-14-8.1：判定不通过也保留产物）。
+ */
+async function judgeSeam(
+  bytes: Buffer,
+  item: { category: string },
+  evaluate: (source: Buffer) => Promise<SeamResult>,
+): Promise<SeamResult | null> {
+  try {
+    return await evaluate(bytes);
+  } catch (error) {
+    // 只记「哪个类别、什么原因」，绝不记图片字节与密钥（docs/prd/05 MUST 9）。
+    logger.warn("四方连续判定失败，产物保留但没有判定结论", {
+      ...item,
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+/**
  * 跑第一段：融合（读图写描述 → 按描述重绘 → 平面图）。
  *
  * 被中止（超时、服务停止）时按超时收场，其余失败原样上抛 —— 码已经是 `FUSION_FAILED`，
@@ -264,6 +294,8 @@ export async function extractImages(
   const readSize = deps.readSize ?? readImageDimensions;
   // 裁切后处理默认关掉：REST + watermark:false 的产物本身没有水印（MKACG-1008 AC-REST-3）。
   const watermark = deps.watermark ?? null;
+  // 四方连续判定读产物本身的像素（AC-14-7.6）：默认实现走 sharp，单测可注入。
+  const evaluateSeam = deps.seam ?? evaluateSeamOfBuffer;
   const model = context.agent.modelId ?? null;
   // 融合一项 + 派生各项（ADR 0014 第 2 节）。
   const total = 1 + categories.length;
@@ -282,8 +314,7 @@ export async function extractImages(
   // 第一格是融合：此时还没有「正在处理的类别」，界面据此把这一格显示成融合的进度。
   await context.reportProgress({ done, total }, null);
 
-  // 参考图与输出比例只准备一次（按第一张原图的长宽比推导）：融合的重绘与派生阶段共用这个尺寸；
-  // 派生阶段的重绘参考仍是第一张原图 —— 换成平面图属 MKACG-1052 的派生链路。
+  // 融合的重绘参考是原图：输出比例按第一张原图的真实长宽比推导（MUST 2d）。
   const prepared = await prepareSource(sourceBytes[0], compress, readSize);
 
   // 第一段：读图写描述 → 按描述重绘 → 平面图。失败即整次运行失败，不进入派生（AC-14-4）。
@@ -297,8 +328,11 @@ export async function extractImages(
     model,
     signal: context.signal,
   });
-  done = 1;
 
+  // 第二段的参考是平面图本身（AC-14-5.2）：判定、材质描述与重绘都只认它，不再看任何一张原图。
+  // 输出比例同样跟随平面图（MUST 2d）：平面图已经是俯视、无透视的成品比例。
+  const derivation = await prepareSource(flatImage.bytes, compress, readSize);
+  done = 1;
   // 融合做完，界面开始显示「正在处理的类别」，同一次运行里其余格子仍是「等待中」。
   await context.reportProgress({ done, total }, categories[0] ?? null);
 
@@ -310,12 +344,12 @@ export async function extractImages(
 
     try {
       // 第一段：判定目标是否存在。不存在就记 skipped，不消耗生图调用（MUST 2b、AC-LIB-11）。
-      const verdict = await judgeExistence(vision, prepared.image, category, context.signal);
+      const verdict = await judgeExistence(vision, derivation.image, category, context.signal);
       if (!verdict.exists) {
         skipped.push({ category, reason: verdict.reason });
       } else {
         // 图生图之前先要一句材质描述，拿不到就跳过该段，不阻断（AC-PROMPT-3）。
-        const material = await describeMaterial(vision, prepared.image, category, context.signal);
+        const material = await describeMaterial(vision, derivation.image, category, context.signal);
         // 第二段：判定存在才发起图生图，提示词按该类别描述拼装。
         const prompt = buildImagePrompt({
           agents: context.agent,
@@ -324,7 +358,7 @@ export async function extractImages(
           extraPrompt: context.extraPrompt,
         });
         const generated = await generator.generate(
-          { prompt, image: prepared.image, size: prepared.size, model },
+          { prompt, image: derivation.image, size: derivation.size, model },
           { signal: context.signal },
         );
 
@@ -340,6 +374,8 @@ export async function extractImages(
         const removal: WatermarkOutcome = watermark
           ? await removeWatermark(first.bytes, watermark, { category })
           : { bytes: first.bytes, removed: true, note: null };
+        // 四方连续判定读的是**要落盘的那份字节**（AC-14-7.6）；判定不通过也保留产物（AC-14-8.1）。
+        const seam = await judgeSeam(removal.bytes, { category }, evaluateSeam);
 
         images.push({
           ...first,
@@ -348,6 +384,8 @@ export async function extractImages(
           watermarkNote: removal.note,
           category,
           sortOrder: index + 1,
+          seamScore: seam?.score ?? null,
+          seamPass: seam?.pass ?? null,
         });
       }
     } catch (error) {

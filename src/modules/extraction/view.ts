@@ -97,6 +97,8 @@ export interface ExtractionRunView {
   extraPrompt: string | null;
   /** 正在处理的类别：界面据此区分「处理中」与「等待中」。 */
   currentCategory: string | null;
+  /** 融合产出的平面图的鉴权读取地址；融合还没完成或失败时为 null。 */
+  flatImageUrl: string | null;
   createdAt: string;
   finishedAt: string | null;
 }
@@ -130,6 +132,7 @@ export function toExtractionRunView(run: ExtractionRunRecord): ExtractionRunView
       : null,
     extraPrompt: run.extraPrompt,
     currentCategory: run.currentCategory,
+    flatImageUrl: run.flatImageKey ? `/api/files/runs/${run.id}/flat` : null,
     createdAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt?.toISOString() ?? null,
   };

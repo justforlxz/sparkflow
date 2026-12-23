@@ -2,30 +2,25 @@ import { describe, expect, it } from "vitest";
 import { NAV_ITEMS, isNavActive } from "./navigation";
 
 /**
- * 侧栏导航登记表（docs/prd/09 MUST 1、AC-10-8）。
- * 文案与发布功能下线后只剩三项（ADR 0012 第 3 条、MKACG-976 AC-DEL-2）。
+ * 侧栏导航登记表（docs/prd/09 MUST 1、AC-14-1.1）。
+ * ADR 0014 之后只剩两个入口：资源库（总资源库照片池）与资源夹；设置从侧栏底部进入。
  */
 describe("侧栏导航", () => {
-  it("三个导航项与当前节点一致，顺序固定（发布记录随 ADR 0012 移除）", () => {
-    expect(NAV_ITEMS.map((item) => item.label)).toEqual([
-      "工作台",
-      "媒体资源夹",
-      "模型与 Agent 设置",
-    ]);
+  it("恰好两个导航项：资源库、资源夹（AC-14-1.1）", () => {
+    expect(NAV_ITEMS.map((item) => item.label)).toEqual(["资源库", "资源夹"]);
   });
 
-  it("三个导航项指向三个互不相同的路由", () => {
+  it("两个导航项指向两个互不相同的路由", () => {
     const hrefs = NAV_ITEMS.map((item) => item.href);
-    expect(hrefs).toEqual(["/", "/collections", "/settings"]);
+    expect(hrefs).toEqual(["/", "/collections"]);
     expect(new Set(hrefs).size).toBe(hrefs.length);
   });
 
-  it("只有媒体资源夹带计数，且取自统计接口", () => {
+  it("两项都带计数，且取自统计接口（AC-14-1.2）", () => {
     const badges = Object.fromEntries(NAV_ITEMS.map((item) => [item.key, item.badge]));
     expect(badges).toEqual({
-      dashboard: null,
+      library: "pool",
       collections: "collections",
-      settings: null,
     });
   });
 

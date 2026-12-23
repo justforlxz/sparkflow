@@ -2,27 +2,17 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
-import { NAV_ITEMS, isNavActive, type NavBadgeKey, type NavKey } from "./navigation";
+import { NAV_ITEMS, SHELL_COPY, isNavActive, type NavBadgeKey } from "./navigation";
+import { NAV_ICON_PATHS } from "./nav-icons";
 
 /**
- * 侧栏导航（docs/prd/09-dashboard.md MUST 1–3）。
+ * 桌面侧栏导航（docs/prd/09-dashboard.md MUST 1–2）。
  *
  * 1. 当前项由路径判定并高亮，不靠页面各自传状态。
  * 2. 计数来自 `GET /api/stats`（服务端页面同一份数据），不在组件里算。
- * 3. 窄屏（< 720px）只显示图标：文字用 CSS 隐藏，`aria-label` 保留完整名称，
- *    所以图标模式下导航仍然可点、可被读屏软件读出来。
+ * 3. 只服务 ≥720px 的桌面侧栏：<720px 时侧栏整体不显示，顶层导航换成底部的
+ *    `MobileTabBar`（MUST 3、AC-14-1.11），所以这里不再有「窄屏只留图标」的分支。
  */
-const ICON_PATHS: Record<NavKey, ReactNode> = {
-  dashboard: <path d="M3 10.5 12 3l9 7.5M5.5 9.5V21h13V9.5" />,
-  collections: <path d="M4 6.5h6l2 2.5h8V19H4V6.5Z" />,
-  settings: (
-    <>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 3v2.5M12 18.5V21M4.2 7.5l2.2 1.3M17.6 15.2l2.2 1.3M4.2 16.5l2.2-1.3M17.6 8.8l2.2-1.3" />
-    </>
-  ),
-};
 
 export interface AppNavProps {
   counts: Record<NavBadgeKey, number>;
@@ -32,7 +22,7 @@ export function AppNav({ counts }: AppNavProps) {
   const pathname = usePathname() ?? "/";
 
   return (
-    <nav aria-label="主导航" className="flex w-full flex-col gap-1 px-2">
+    <nav aria-label={SHELL_COPY.navLabel} className="flex w-full flex-col gap-1 px-2">
       {NAV_ITEMS.map((item) => {
         const active = isNavActive(item.href, pathname);
         const count = item.badge ? counts[item.badge] : null;
@@ -46,8 +36,7 @@ export function AppNav({ counts }: AppNavProps) {
             data-testid={`nav-${item.key}`}
             className={[
               "flex min-h-10 items-center gap-3 rounded-md px-2.5 text-body transition-colors",
-              "justify-center min-[720px]:justify-start",
-                          active
+              active
                 ? "bg-accent-strong font-medium text-on-inverse"
                 : "text-ink-secondary hover:bg-soft hover:text-ink",
             ].join(" ")}
@@ -62,14 +51,14 @@ export function AppNav({ counts }: AppNavProps) {
               strokeLinejoin="round"
               className="h-5 w-5 shrink-0"
             >
-              {ICON_PATHS[item.key]}
+              {NAV_ICON_PATHS[item.key]}
             </svg>
-            <span className="hidden min-[720px]:inline">{item.label}</span>
+            <span>{item.label}</span>
             {count === null ? null : (
               <span
                 data-testid={`nav-count-${item.key}`}
                 className={[
-                  "hidden rounded-sm px-1.5 py-0.5 text-caption min-[720px]:ml-auto min-[720px]:inline",
+                  "ml-auto rounded-sm px-1.5 py-0.5 text-caption",
                   active ? "bg-on-inverse/20 text-on-inverse" : "bg-soft text-ink-secondary",
                 ].join(" ")}
               >

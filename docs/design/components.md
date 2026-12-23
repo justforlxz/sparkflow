@@ -103,7 +103,8 @@
 
 ## 8. 导航、页签与列表行
 
-- **侧栏导航**（`AppNav`）：图标 + 文字；当前项 `bg-accent-strong` + `text-on-inverse`；非当前项 `text-ink-secondary`，悬停 `bg-soft`；计数徽标 `rounded-sm` 小标签；窄屏（<720px）只留图标，`aria-label` 保留完整名字。
+- **桌面侧栏导航**（`AppNav`，≥720px）：图标 + 文字；当前项 `bg-accent-strong` + `text-on-inverse`；非当前项 `text-ink-secondary`，悬停 `bg-soft`；计数徽标 `rounded-sm` 小标签。
+- **移动端底部标签栏**（`MobileTabBar`，<720px）：顶层导航落在底部，每项图标 + 文字 + 计数徽标，`flex-1` 平分宽度、`min-h-14`（56px，触控目标 ≥44px）；当前项 `text-accent-strong` + 顶部 2px 指示条 + `aria-current="page"`；<720px 时不显示侧栏，设置与退出登录在移动端顶栏。
 - **页签**（资源夹详情的三个页签）：选中项底部 2px `border-accent` + `text-ink` 加粗（下划线是图形，3.55:1 够 3:1）；未选中 `text-ink-secondary`，悬停升到 `text-ink`；键盘焦点有焦点环。
 - **整块可点的卡片链接**：`CARD_LINK_CLASS`（带内边距与悬停底色）；图片卡这类外层带 `overflow-hidden` 的整块链接加 `focus-visible:outline-offset-0`，把焦点环收进内部，避免被裁掉。
 - **普通文字链接**：`TEXT_LINK_CLASS`，下划线常驻、`text-ink-secondary`，悬停升到 `text-ink`。

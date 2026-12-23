@@ -137,6 +137,11 @@ export async function listRecentCollections(limit: number): Promise<CollectionRo
   return rows.map(toCollectionRow);
 }
 
+/** 总资源库（照片池）里的照片数：侧栏「资源库」入口右侧的数字。 */
+export async function countPoolAssets(): Promise<number> {
+  return getDb().mediaAsset.count();
+}
+
 /** 资源夹总数（工作台统计与侧栏计数）。 */
 export async function countCollections(): Promise<number> {
   return getDb().mediaCollection.count();

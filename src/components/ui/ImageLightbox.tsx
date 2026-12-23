@@ -23,6 +23,11 @@ export interface ImageLightboxProps {
   image: LightboxImage;
   /** 缩略图的尺寸、圆角与悬停效果由调用方给：不同位置的格子大小不同。 */
   thumbnailClassName?: string;
+  /**
+   * 触发按钮自己的 class。默认 `block w-full`；放在「外层已经定好宽高比、图片绝对定位铺满」
+   * 的格子里时必须传 `absolute inset-0`，否则按钮高度为 0，用户点不到（AC-900-4）。
+   */
+  triggerClassName?: string;
   /** 缩略图的无障碍名称与悬停提示（「查看大图」）。 */
   openLabel: string;
   /** 弹窗里的关闭按钮文案。 */
@@ -32,6 +37,7 @@ export interface ImageLightboxProps {
 export function ImageLightbox({
   image,
   thumbnailClassName,
+  triggerClassName,
   openLabel,
   closeLabel,
 }: ImageLightboxProps) {
@@ -70,7 +76,7 @@ export function ImageLightbox({
         aria-label={`${openLabel}：${image.fileName}`}
         title={openLabel}
         onClick={() => setOpen(true)}
-        className="block w-full rounded-md"
+        className={triggerClassName ?? "block w-full rounded-md"}
       >
         {/* 鉴权路由读取缩略图，不走 Next 图片优化器。 */}
         {/* eslint-disable-next-line @next/next/no-img-element */}

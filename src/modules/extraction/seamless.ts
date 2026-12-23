@@ -11,9 +11,9 @@
 import sharp from "sharp";
 
 import { AppError } from "@/lib/errors";
+import { SEAM_THRESHOLD } from "./seamless-threshold";
 
-/** 接缝落差比值超过它即判定不可平铺（ADR 0014）。 */
-export const SEAM_THRESHOLD = 4;
+export { SEAM_THRESHOLD };
 
 /** 基准的下限：全纯色图内部相邻差为 0，除法会炸，也容易把噪声放大成误判。 */
 const BASE_FLOOR = 4;

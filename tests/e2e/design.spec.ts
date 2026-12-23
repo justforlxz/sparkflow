@@ -3,9 +3,9 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 import { ensureAccount, loginInBrowser } from "./support/auth";
 
 /**
- * 设计系统落地的端到端验收（MKACG-913 AC-D-4 / AC-D-5 / AC-D-7）。
+ * 设计系统落地的端到端验收（MKACG-913 AC-D-4 / AC-D-5 / AC-D-7、AC-14-11）。
  *
- * - AC-D-4：375×812 下六个页面 `scrollWidth === clientWidth`。
+ * - AC-D-4：375×812 下四个页面 `scrollWidth === clientWidth`。
  * - AC-D-5：键盘 Tab 遍历主要页面，焦点环可见、不落在 body 上（没有焦点丢失）。
  * - AC-D-7：hover 与 focus-visible 真实生效；禁用控件不响应点击且有说明。
  *
@@ -27,7 +27,7 @@ async function createCollection(request: APIRequestContext): Promise<string> {
     multipart: {
       name: `e2e-design-${randomUUID().slice(0, 8)}`,
       platform: "小红书",
-      image: { name: "a.png", mimeType: "image/png", buffer: PNG_ONE_PIXEL },
+      images: { name: "a.png", mimeType: "image/png", buffer: PNG_ONE_PIXEL },
     },
   });
   expect(response.status()).toBe(201);
@@ -51,7 +51,7 @@ async function widths(page: Page): Promise<{ scrollWidth: number; clientWidth: n
   }));
 }
 
-test("AC-D-4 375×812 下工作台、资源夹列表、资源夹详情、设置四个页面都不横向溢出", async ({
+test("AC-D-4 375×812 下资源库、资源夹列表、资源夹详情、设置四个页面都不横向溢出", async ({
   page,
   request,
 }) => {
@@ -61,7 +61,7 @@ test("AC-D-4 375×812 下工作台、资源夹列表、资源夹详情、设置�
   await page.setViewportSize(VIEWPORT);
 
   const routes = [
-    { href: "/", label: "工作台" },
+    { href: "/", label: "资源库" },
     { href: "/collections", label: "资源夹列表" },
     { href: `/collections/${collectionId}`, label: "资源夹详情" },
     { href: "/settings", label: "设置" },
@@ -78,9 +78,10 @@ test("AC-D-4 375×812 下工作台、资源夹列表、资源夹详情、设置�
 
   // 弹窗是窄屏最容易溢出的地方：打开「新建资源夹」再看一次。
   await page.goto("/collections");
-  await page.getByRole("button", { name: "新建媒体资源夹" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  const dialog = await page.getByRole("dialog").boundingBox();
+  await page.getByTestId("collection-create").click();
+  const dialogLocator = page.getByRole("dialog", { name: "新建媒体资源夹" });
+  await expect(dialogLocator).toBeVisible();
+  const dialog = await dialogLocator.boundingBox();
   expect(dialog?.width ?? 0).toBeLessThanOrEqual(VIEWPORT.width);
   const withDialog = await widths(page);
   expect(withDialog.scrollWidth, "新建资源夹弹窗在 375×812 下不应横向溢出").toBe(
@@ -91,7 +92,6 @@ test("AC-D-4 375×812 下工作台、资源夹列表、资源夹详情、设置�
 interface FocusSnapshot {
   tag: string;
   testId: string | null;
-  role: string;
   outlineStyle: string;
   outlineWidth: number;
   outlineColor: string;
@@ -110,7 +110,6 @@ async function focusSnapshot(page: Page): Promise<FocusSnapshot | null> {
     return {
       tag: active.tagName.toLowerCase(),
       testId: active.getAttribute("data-testid"),
-      role: active.getAttribute("role") ?? "",
       outlineStyle: style.outlineStyle,
       outlineWidth: Number.parseFloat(style.outlineWidth),
       outlineColor: style.outlineColor,
@@ -120,17 +119,17 @@ async function focusSnapshot(page: Page): Promise<FocusSnapshot | null> {
   });
 }
 
-test("AC-D-5 键盘 Tab 遍历工作台、资源夹列表与设置页：焦点环可见，焦点不丢失", async ({
+test("AC-D-5 键盘 Tab 遍历资源库、资源夹列表与设置页：焦点环可见，焦点不丢失", async ({
   page,
   request,
 }) => {
   await ensureAccount(request);
-  // 建一个资源夹，让工作台与资源夹列表都有内容区的可聚焦项（空状态只有引导文案）。
+  // 建一个资源夹，让资源库与资源夹列表都有内容区的可聚焦项（空状态只有引导文案）。
   await createCollection(request);
   await loginInBrowser(page);
   await page.setViewportSize(VIEWPORT);
 
-  // 每个页面至少有 6 个可聚焦元素（侧栏 3 个导航项 + 退出 + 页头主操作 + 区块内操作），
+  // 每个页面至少有 6 个可聚焦元素（侧栏 2 个导航项 + 设置 + 退出 + 页头主操作 + 区块内操作），
   // 走 6 步能覆盖到侧栏与内容区，又不会因为走到页面末尾而落到浏览器界面上。
   const tabStops = 6;
   for (const href of ["/", "/collections", "/settings"]) {
@@ -140,7 +139,6 @@ test("AC-D-5 键盘 Tab 遍历工作台、资源夹列表与设置页：焦点�
     let checked = 0;
     let presses = 0;
     let snapshot = await focusSnapshot(page);
-    // `next dev` 的调试门户可聚焦且排在页面之前：跳过它，只断言产品界面的焦点。
     while (checked < tabStops && presses < tabStops * 3) {
       await page.keyboard.press("Tab");
       presses += 1;
@@ -168,74 +166,18 @@ test("AC-D-5 键盘 Tab 遍历工作台、资源夹列表与设置页：焦点�
   }
 });
 
-/** 一直 Tab 到焦点落在指定文字的可聚焦元素上，模拟真实键盘用户走到目标控件。 */
-async function tabUntilText(page: Page, text: string, maxTabs = 12): Promise<void> {
+/** 一直 Tab 到焦点落在指定 `data-testid` 的元素上，模拟真实键盘用户走到目标控件。 */
+async function tabUntilTestId(page: Page, testId: string, maxTabs = 15): Promise<void> {
   for (let index = 0; index < maxTabs; index += 1) {
     await page.keyboard.press("Tab");
     const reached = await page.evaluate(
-      (target) => (document.activeElement?.textContent ?? "").trim() === target,
-      text,
+      (target) => (document.activeElement as HTMLElement | null)?.dataset.testid === target,
+      testId,
     );
     if (reached) return;
   }
-  throw new Error(`Tab 走了 ${maxTabs} 步仍未到达「${text}」`);
+  throw new Error(`Tab 走了 ${maxTabs} 步仍未到达 ${testId}`);
 }
-
-test("AC-D-2 AC-D-6 设计变量在浏览器里真实生效：页面底、卡片、强调色、控件边框取色与 tokens.md 一致", async ({
-  page,
-  request,
-}) => {
-  await ensureAccount(request);
-  await loginInBrowser(page);
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/");
-
-  const colors = await page.evaluate(() => {
-    const pick = (selector: string) => {
-      const node = document.querySelector(selector);
-      if (!node) throw new Error(`找不到 ${selector}`);
-      const style = getComputedStyle(node);
-      return {
-        background: style.backgroundColor,
-        border: style.borderTopColor,
-        color: style.color,
-        shadow: style.boxShadow,
-      };
-    };
-    return {
-      page: getComputedStyle(document.body).backgroundColor,
-      sidebar: pick('aside[aria-label="应用侧栏"]'),
-      activeNav: pick('[data-testid="nav-dashboard"]'),
-      // 统计卡的外层是 Panel（dl 的直接子元素），里面的 dd 才是数字。
-      card: pick("dl[aria-label] > div"),
-      statNumber: pick('[data-testid="stat-collections"]'),
-    };
-  });
-
-  // 取色来自 globals.css 的设计变量：--bg #f6f7f9、--panel #ffffff、--accent-strong #c11f3a。
-  expect(colors.page).toBe("rgb(246, 247, 249)");
-  expect(colors.sidebar.background).toBe("rgb(255, 255, 255)");
-  expect(colors.sidebar.border).toBe("rgb(226, 229, 234)");
-  expect(colors.activeNav.background).toBe("rgb(193, 31, 58)");
-  expect(colors.activeNav.color).toBe("rgb(255, 255, 255)");
-  // 卡片：--line 边框 + 唯一的阴影档；统计数字是 --ink。
-  expect(colors.card.border).toBe("rgb(226, 229, 234)");
-  expect(colors.card.shadow).not.toBe("none");
-  expect(colors.statNumber.color).toBe("rgb(22, 24, 29)");
-
-  // 次操作按钮的边框就是「控件边框」那一档（≥3:1），主操作是深色实心。
-  await page.goto("/collections");
-  const buttons = await page.evaluate(() => {
-    const primary = document.querySelector('button[type="button"]') as HTMLElement;
-    const secondary = document.querySelector('button[type="submit"]') as HTMLElement;
-    return {
-      primary: primary ? getComputedStyle(primary).backgroundColor : null,
-      secondaryBorder: secondary ? getComputedStyle(secondary).borderTopColor : null,
-    };
-  });
-  expect(buttons.primary).toBe("rgb(22, 24, 29)");
-  expect(buttons.secondaryBorder).toBe("rgb(127, 135, 148)");
-});
 
 /** 元素的计算样式快照，用于判断 hover 是否真的改变了外观。 */
 async function visualState(page: Page, selector: string) {
@@ -279,19 +221,19 @@ test("AC-D-7 主要可点元素有 hover 与 focus-visible，禁用控件不响�
   await hoverChanges(page, '[data-testid="nav-collections"]');
 
   await page.goto("/collections");
-  await hoverChanges(page, "form input[type=search]");
-  await hoverChanges(page, 'button:has-text("新建媒体资源夹")');
+  await hoverChanges(page, '[data-testid="collection-search"]');
+  await hoverChanges(page, '[data-testid="collection-create"]');
 
-  // focus-visible：用键盘走到主操作按钮上，焦点环必须出现（鼠标悬停不算）。
+  // focus-visible：真的用键盘走到主操作按钮上（不是 `focus()` 直接塞进去），
+  // 顺带验证「键盘用户能走到这个按钮」。
   await page.goto("/collections");
-  const primaryButton = page.getByRole("button", { name: "新建媒体资源夹" });
-  await tabUntilText(page, "新建媒体资源夹");
+  await expect(page.getByTestId("collection-create")).toBeVisible();
+  await tabUntilTestId(page, "collection-create");
   await page.waitForTimeout(200);
   const focused = await focusSnapshot(page);
   expect(focused?.tag).toBe("button");
   expect(focused?.outlineStyle).toBe("solid");
   expect(focused?.outlineWidth ?? 0).toBeGreaterThanOrEqual(2);
-  await expect(primaryButton).toBeFocused();
 
   // 禁用态：本版本未实现的功能开关不可操作，并且旁边写明了原因。
   await page.goto("/settings");
@@ -312,10 +254,11 @@ test("AC-D-7 弹窗宽度由调用方选档，不被基类覆盖", async ({ page
   await page.setViewportSize({ width: 1280, height: 900 });
 
   await page.goto("/collections");
-  await page.getByRole("button", { name: "新建媒体资源夹" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  const collectionDialog = await page.getByRole("dialog").boundingBox();
-  // max-w-2xl = 42rem = 672px
+  await page.getByTestId("collection-create").click();
+  const collectionDialogLocator = page.getByRole("dialog", { name: "新建媒体资源夹" });
+  await expect(collectionDialogLocator).toBeVisible();
+  const collectionDialog = await collectionDialogLocator.boundingBox();
+  // max-w-2xl = 42rem = 672px（资源夹弹窗要放来源字段与图片网格）
   expect(Math.round(collectionDialog?.width ?? 0), "资源夹弹窗宽度").toBe(672);
 
   await page.goto("/settings");

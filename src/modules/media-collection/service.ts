@@ -191,6 +191,18 @@ export async function listCollections(query: ListCollectionsQuery): Promise<Coll
   };
 }
 
+/**
+ * 全部资源夹（资源夹列表页在浏览器里做搜索、排序与分页）：
+ * 计数与派生状态口径与 `listCollections` 完全一致，只是不分页。
+ */
+export async function listAllCollections(): Promise<CollectionSummaryView[]> {
+  const rows = await repo.listCollections();
+  const decorated = await Promise.all(
+    rows.map(async (row) => ({ row, counts: await relatedCounts(row.id) })),
+  );
+  return decorated.map(({ row, counts }) => toSummary(row, counts));
+}
+
 /** 只查存在性：创作任务与结果需要判断资源夹是否还在，但不需要它的图片与计数。 */
 export async function collectionExists(id: string): Promise<boolean> {
   return repo.collectionExists(id);
@@ -486,6 +498,11 @@ export async function deleteCollection(id: string): Promise<void> {
   assertCollectionMutable((await relatedCounts(id)).runningExtractions);
 
   await repo.deleteCollection(id);
+}
+
+/** 总资源库里的照片数：侧栏「资源库」入口的计数（AC-14-1.2 同口径）。 */
+export async function countPoolAssets(): Promise<number> {
+  return repo.countPoolAssets();
 }
 
 /** 资源夹总数：工作台统计与侧栏计数（docs/prd/09 MUST 1、MUST 2），一次聚合查询。 */

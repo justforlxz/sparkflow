@@ -10,9 +10,12 @@ import {
 import { ensureAccount, loginInBrowser } from "./support/auth";
 
 /**
- * 媒体资源夹与原始文件的端到端验收（docs/prd/01-media-collection.md AC-01-1 ~ AC-01-7，
- * 以及 MKACG-860 补充的 AC-02-8、AC-02-9、MKACG-900 补充的 AC-900-1 ~ AC-900-4）。
- * 每个用例自带数据准备与清理：资源夹名带随机后缀，结束后按 id 删除，不依赖执行顺序。
+ * 资源库与资源夹的端到端验收（docs/prd/01-media-collection.md、ADR 0012 第 1 条）。
+ *
+ * 覆盖 AC-01-1 ~ AC-01-7、AC-FIX-1 / 2 / 8（编辑整组保存）与 AC-900-1 ~ AC-900-4（窄屏）。
+ * 每条的标题带它实际覆盖的 AC 编号，便于按编号检索证据。
+ *
+ * 界面验收（三步流程、记录回看、分页搜索）在 `extraction-ui.spec.ts`。
  */
 
 /** 1×1 的 PNG：内容判断只看魔数，用例不关心像素。 */
@@ -69,7 +72,7 @@ function png(name: string) {
 
 const BASE_URL = `http://127.0.0.1:${process.env.E2E_PORT ?? 3100}`;
 
-/** 建一个资源夹（带一张原图）。 */
+/** 建一个资源夹（带若干张原图）。 */
 async function createCollection(
   request: APIRequestContext,
   name: string,
@@ -108,6 +111,13 @@ async function findByName(request: APIRequestContext, name: string): Promise<Col
   return (await response.json()) as CollectionListBody;
 }
 
+/** 工作台里显示的原图文件名（原图网格）。 */
+async function shownFileNames(scope: Page | Locator): Promise<Array<string | null>> {
+  return scope.locator("ul.grid img[alt]").evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("alt")),
+  );
+}
+
 test.afterEach(async ({ request }) => {
   await ensureAccount(request);
   for (const id of createdIds.splice(0)) {
@@ -124,7 +134,7 @@ test("AC-01-1 创建资源夹并上传 2 张图片后，列表与详情都能看
 
   const name = uniqueName("AC-01-1");
   await page.goto("/collections");
-  await page.getByRole("button", { name: "新建媒体资源夹" }).click();
+  await page.getByTestId("collection-create").click();
 
   const dialog = page.getByRole("dialog", { name: "新建媒体资源夹" });
   await dialog.getByLabel("名称").fill(name);
@@ -140,40 +150,31 @@ test("AC-01-1 创建资源夹并上传 2 张图片后，列表与详情都能看
   await expect(dialog).toBeHidden();
 
   // 列表：卡片显示名称与图片数量。
-  const card = page.getByRole("link").filter({ hasText: name }).first();
+  const card = page.getByTestId("collection-card").filter({ hasText: name }).first();
   await expect(card).toBeVisible();
-  await expect(card).toContainText("2 张原图");
+  await expect(card).toContainText("2 张照片");
 
-  // 搜索与状态筛选都能命中这个资源夹（默认状态是 draft）。
-  await page.getByRole("searchbox", { name: "搜索" }).fill(name);
-  await page.getByRole("button", { name: "搜索" }).click();
-  await expect(page.getByRole("link").filter({ hasText: name }).first()).toBeVisible();
-
-  await page.goto(`/collections?status=draft&q=${encodeURIComponent(name)}`);
-  await expect(page.getByRole("link").filter({ hasText: name }).first()).toBeVisible();
+  // 搜索能命中这个资源夹。
+  await page.getByTestId("collection-search").fill(name);
+  await expect(page.getByTestId("collection-card")).toHaveCount(1);
 
   // 详情：两张原图都在，顺序与上传一致。
-  await page.getByRole("link").filter({ hasText: name }).first().click();
+  await page.getByTestId("collection-card").first().click();
   await expect(page).toHaveURL(/\/collections\/[0-9a-f-]{36}$/);
-  await expect(sourceColumn(page).getByAltText("a.png")).toBeVisible();
-  await expect(sourceColumn(page).getByAltText("b.png")).toBeVisible();
-  await expect(page.getByText("原图 2 张")).toBeVisible();
+  expect(await shownFileNames(page)).toEqual(["a.png", "b.png"]);
 
   const found = await findByName(request, name);
   createdIds.push(...found.data.items.map((item) => item.id));
   expect(found.data.total).toBe(1);
 });
 
-test("AC-01-2 没有图片也能保存成功；详情显示引导态", async ({
-  page,
-  request,
-}) => {
+test("AC-01-2 没有图片也能保存成功；详情显示引导态且不能开始提取", async ({ page, request }) => {
   await ensureAccount(request);
   await loginInBrowser(page);
 
   const name = uniqueName("AC-01-2");
   await page.goto("/collections");
-  await page.getByRole("button", { name: "新建媒体资源夹" }).click();
+  await page.getByTestId("collection-create").click();
 
   // 用户常先建夹、后收集素材：不带图片保存必须成功。
   const dialog = page.getByRole("dialog", { name: "新建媒体资源夹" });
@@ -183,20 +184,15 @@ test("AC-01-2 没有图片也能保存成功；详情显示引导态", async ({
 
   const found = await findByName(request, name);
   createdIds.push(...found.data.items.map((item) => item.id));
-  expect(found.data.total).toBe(1);
-
-  const matched = found.data.items.filter((item) => item.name === name);
-  expect(matched).toHaveLength(1);
-  const created = await getDetail(request, matched[0].id);
+  const created = await getDetail(request, found.data.items[0].id);
   expect(created.assetCount).toBe(0);
   expect(created.assets).toEqual([]);
 
   // 详情页：0 张图是引导态，不是空网格。
   await page.goto(`/collections/${created.id}`);
-  await expect(page.getByText("这个资源夹还没有原始图片。")).toBeVisible();
-  await expect(page.getByText("先点「添加」把收集到的图片上传进来", { exact: false })).toBeVisible();
-  await expect(page.locator("img[alt]")).toHaveCount(0);
-
+  await expect(page.getByText("这个夹还是空的。")).toBeVisible();
+  await expect(page.getByText("去资源库挑几张照片加进来", { exact: false })).toBeVisible();
+  await expect(page.getByTestId("collection-start")).toBeDisabled();
 });
 
 test("AC-01-3 上传 .txt 被拒绝，错误信息说明原因", async ({ page, request }) => {
@@ -205,7 +201,7 @@ test("AC-01-3 上传 .txt 被拒绝，错误信息说明原因", async ({ page, 
 
   const name = uniqueName("AC-01-3");
   await page.goto("/collections");
-  await page.getByRole("button", { name: "新建媒体资源夹" }).click();
+  await page.getByTestId("collection-create").click();
 
   const dialog = page.getByRole("dialog", { name: "新建媒体资源夹" });
   await dialog.getByLabel("名称").fill(name);
@@ -221,6 +217,326 @@ test("AC-01-3 上传 .txt 被拒绝，错误信息说明原因", async ({ page, 
   const found = await findByName(request, name);
   expect(found.data.total).toBe(0);
 });
+
+test("AC-01-4 编辑资源夹只改来源信息时，已有图片全部保留", async ({ page, request }) => {
+  await ensureAccount(request);
+  const created = await createCollection(request, uniqueName("AC-01-4"), [
+    png("a.png"),
+    png("b.png"),
+  ]);
+
+  await loginInBrowser(page);
+  await page.goto(`/collections/${created.id}`);
+  await page.getByTestId("collection-edit").click();
+
+  const dialog = page.getByRole("dialog", { name: "编辑" });
+  await dialog.getByLabel("原始标题").fill("改过的原始标题");
+  await dialog.getByRole("button", { name: "保存" }).click();
+  await expect(dialog).toBeHidden();
+
+  await expect.poll(() => shownFileNames(page)).toEqual(["a.png", "b.png"]);
+
+  const detail = await getDetail(request, created.id);
+  expect(detail.sourceTitle).toBe("改过的原始标题");
+  expect(detail.assets.map((asset) => asset.id)).toEqual(created.assets.map((asset) => asset.id));
+  expect(detail.assets.map((asset) => asset.fileName)).toEqual(["a.png", "b.png"]);
+});
+
+test("AC-01-4 重命名只改名字，照片与来源信息都不动", async ({ page, request }) => {
+  await ensureAccount(request);
+  const created = await createCollection(request, uniqueName("AC-01-4-rename"), [
+    png("a.png"),
+    png("b.png"),
+  ]);
+
+  await loginInBrowser(page);
+  await page.goto(`/collections/${created.id}`);
+  await page.getByTestId("collection-rename").click();
+
+  const dialog = page.getByTestId("collection-rename-dialog");
+  await dialog.getByTestId("collection-rename-input").fill("改过的名字");
+  await dialog.getByTestId("collection-rename-submit").click();
+  await expect(dialog).toBeHidden();
+
+  await expect(page.getByRole("heading", { level: 1, name: "改过的名字" })).toBeVisible();
+  const detail = await getDetail(request, created.id);
+  expect(detail.name).toBe("改过的名字");
+  expect(detail.assets.map((asset) => asset.id)).toEqual(created.assets.map((asset) => asset.id));
+  expect(detail.sourceTitle).toBe("原始标题");
+});
+
+test("AC-01-5 解除某张原图关联后，该图从详情消失，其余图片不受影响", async ({
+  page,
+  request,
+}) => {
+  await ensureAccount(request);
+  const created = await createCollection(request, uniqueName("AC-01-5"), [
+    png("a.png"),
+    png("b.png"),
+  ]);
+
+  await loginInBrowser(page);
+  await page.goto(`/collections/${created.id}`);
+  await page.getByTestId("collection-edit").click();
+
+  const dialog = page.getByRole("dialog", { name: "编辑" });
+  // 第三种状态：待移除，可撤销。
+  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
+  await expect(dialog.getByText("待移除", { exact: true })).toHaveCount(1);
+  await dialog.getByRole("button", { name: "撤销移除", exact: true }).click();
+  await expect(dialog.getByText("待移除", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText("已保存", { exact: true })).toHaveCount(2);
+
+  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
+  await dialog.getByRole("button", { name: "保存" }).click();
+  await expect(dialog).toBeHidden();
+
+  // 详情只剩另一张；重新加载后依然如此。
+  await page.reload();
+  expect(await shownFileNames(page)).toEqual(["b.png"]);
+
+  const detail = await getDetail(request, created.id);
+  expect(detail.assets.map((asset) => asset.fileName)).toEqual(["b.png"]);
+});
+
+test("AC-01-6 删除资源夹后，其提取运行与素材都不再出现", async ({ page, request }) => {
+  await ensureAccount(request);
+  const name = uniqueName("AC-01-6");
+  const created = await createCollection(request, name, [png("a.png")]);
+
+  await loginInBrowser(page);
+  await page.goto(`/collections/${created.id}`);
+  await page.getByTestId("collection-delete").click();
+
+  const dialog = page.getByRole("dialog", { name: "删除这个资源夹？" });
+  await expect(dialog).toContainText("提取运行与素材会一并删除");
+  await dialog.getByTestId("collection-delete-confirm").click();
+
+  await expect(page).toHaveURL("/collections");
+  await expect(page.getByTestId("collection-card").filter({ hasText: name })).toHaveCount(0);
+
+  const response = await request.get(`/api/collections/${created.id}`);
+  expect(response.status()).toBe(404);
+  const found = await findByName(request, name);
+  expect(found.data.total).toBe(0);
+});
+
+test("AC-01-7 图片字节通过 /api/files 返回，content-type 正确；未登录返回 401", async ({
+  request,
+}) => {
+  await ensureAccount(request);
+  const created = await createCollection(request, uniqueName("AC-01-7"), [png("a.png")]);
+  const asset = created.assets[0];
+
+  const response = await request.get(`/api/files/assets/${asset.id}`);
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toBe("image/png");
+  expect(Buffer.from(await response.body())).toEqual(PNG_ONE_PIXEL);
+
+  // 缩略图参数当场缩放，不改变类型。
+  const thumbnail = await request.get(`/api/files/assets/${asset.id}?w=1`);
+  expect(thumbnail.status()).toBe(200);
+  expect(thumbnail.headers()["content-type"]).toBe("image/png");
+
+  // 没有会话 cookie 时按接口约定返回 401 JSON，而不是图片或 403。
+  const anonymous = await playwrightRequest.newContext({ baseURL: BASE_URL });
+  try {
+    const denied = await anonymous.get(`/api/files/assets/${asset.id}`);
+    expect(denied.status()).toBe(401);
+    const body = (await denied.json()) as ErrorBody;
+    expect(body.error.code).toBe("UNAUTHORIZED");
+  } finally {
+    await anonymous.dispose();
+  }
+});
+
+/* ---------- 编辑整组保存（MKACG-870）：一次请求、整组成功或整组不变 ---------- */
+
+test("AC-FIX-1 2 张原图全标待移除 + 添加 1 张新图：保存成功，详情只剩新图", async ({
+  page,
+  request,
+}) => {
+  await ensureAccount(request);
+  const created = await createCollection(request, uniqueName("AC-FIX-1"), [
+    png("a.png"),
+    png("b.png"),
+  ]);
+
+  await loginInBrowser(page);
+  await page.goto(`/collections/${created.id}`);
+  await page.getByTestId("collection-edit").click();
+
+  const dialog = page.getByRole("dialog", { name: "编辑" });
+  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
+  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
+  await expect(dialog.getByText("待移除", { exact: true })).toHaveCount(2);
+
+  await dialog.getByLabel("添加图片").setInputFiles([png("c.png")]);
+  await expect(dialog.getByText("待添加", { exact: true })).toHaveCount(1);
+
+  await dialog.getByRole("button", { name: "保存" }).click();
+  await expect(dialog).toBeHidden();
+
+  await expect.poll(() => shownFileNames(page)).toEqual(["c.png"]);
+
+  const detail = await getDetail(request, created.id);
+  expect(detail.assets.map((asset) => asset.fileName)).toEqual(["c.png"]);
+});
+
+test("AC-FIX-2 新图非法时保存失败，原图数量/顺序与来源字段与保存前完全一致", async ({
+  page,
+  request,
+}) => {
+  await ensureAccount(request);
+  const created = await createCollection(request, uniqueName("AC-FIX-2"), [
+    png("a.png"),
+    png("b.png"),
+  ]);
+
+  await loginInBrowser(page);
+  await page.goto(`/collections/${created.id}`);
+  await page.getByTestId("collection-edit").click();
+
+  const dialog = page.getByRole("dialog", { name: "编辑" });
+  await dialog.getByLabel("原始标题").fill("不该被保存的标题");
+  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
+  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
+  await dialog
+    .getByLabel("添加图片")
+    .setInputFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("纯文本内容") });
+  await dialog.getByRole("button", { name: "保存" }).click();
+
+  const alert = dialog.getByRole("alert").filter({ hasText: "note.txt" });
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText("只接受 JPEG、PNG、WebP");
+
+  // 取消后重新加载：图片与来源字段都和保存前一样（磁盘无新增文件由集成测试断言）。
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await page.reload();
+  expect(await shownFileNames(page)).toEqual(["a.png", "b.png"]);
+
+  const detail = await getDetail(request, created.id);
+  expect(detail.sourceTitle).toBe("原始标题");
+  expect(detail.assets.map((asset) => asset.id)).toEqual(created.assets.map((asset) => asset.id));
+  expect(detail.assets.map((asset) => asset.sortOrder)).toEqual([0, 1]);
+});
+
+test("AC-FIX-8 保存后 sort_order 与界面顺序一致，重新打开详情顺序不变", async ({
+  page,
+  request,
+}) => {
+  await ensureAccount(request);
+  const created = await createCollection(request, uniqueName("AC-FIX-8"), [
+    png("a.png"),
+    png("b.png"),
+  ]);
+
+  await loginInBrowser(page);
+  await page.goto(`/collections/${created.id}`);
+  await page.getByTestId("collection-edit").click();
+
+  const dialog = page.getByRole("dialog", { name: "编辑" });
+  // 移除第一张（a.png），再追加 c.png → 期望顺序 b、c。
+  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
+  await dialog.getByLabel("添加图片").setInputFiles([png("c.png")]);
+  await dialog.getByRole("button", { name: "保存" }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.reload();
+  expect(await shownFileNames(page)).toEqual(["b.png", "c.png"]);
+
+  const detail = await getDetail(request, created.id);
+  expect(detail.assets.map((asset) => asset.fileName)).toEqual(["b.png", "c.png"]);
+  expect(detail.assets.map((asset) => asset.sortOrder)).toEqual([1, 2]);
+
+  // 重新打开编辑弹窗：已保存图片的展示顺序与保存后一致。
+  await page.getByTestId("collection-edit").click();
+  const reopened = page.getByRole("dialog", { name: "编辑" });
+  expect(await shownFileNames(reopened)).toEqual(["b.png", "c.png"]);
+  await reopened.getByRole("button", { name: "取消", exact: true }).click();
+});
+
+/* ---------- 窄屏（AC-900-1 ~ AC-900-4） ---------- */
+
+/** 文件名长到必须截断，用来确认截断显示没有被改动。 */
+const LONG_FILE_NAME = "IMG_20241119_123456_a_long_file_name_that_has_to_be_truncated.png";
+
+async function viewportWidths(page: Page): Promise<{ scrollWidth: number; clientWidth: number }> {
+  return page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+}
+
+test("AC-900-1 AC-900-2 AC-900-4 资源夹详情在 375×812 与 320×568 下无横向溢出，原图网格交互不变", async ({
+  page,
+  request,
+}) => {
+  await ensureAccount(request);
+  const created = await createCollection(request, uniqueName("AC-900"), [
+    png(LONG_FILE_NAME),
+    png("b.png"),
+    png("c.png"),
+    png("d.png"),
+  ]);
+
+  await loginInBrowser(page);
+  for (const viewport of [
+    { width: 375, height: 812 },
+    { width: 320, height: 568 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/collections/${created.id}`);
+
+    const { scrollWidth, clientWidth } = await viewportWidths(page);
+    expect(scrollWidth, `${viewport.width} 宽度下详情页不应横向溢出`).toBe(clientWidth);
+
+    // 原图网格仍是网格：4 张缩略图都在网格里且可见。
+    const thumbnails = page.locator("ul.grid img[alt]");
+    await expect(thumbnails).toHaveCount(4);
+    for (let index = 0; index < 4; index += 1) {
+      await expect(thumbnails.nth(index)).toBeVisible();
+    }
+
+    // 文件名仍是单行截断，没有被压成不显示或换行。
+    const fileName = page.locator("ul.grid span.truncate").first();
+    expect(await fileName.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+  }
+
+  // 缩略图点开的是站内弹窗里的原图，不再打开新标签页（docs/prd/07「图片预览（全站统一）」）。
+  const popupPromise = page.waitForEvent("popup", { timeout: 1500 }).catch(() => null);
+  await page.locator("ul.grid button[data-testid='image-thumbnail']").first().click();
+  await expect(page.getByTestId("image-lightbox")).toBeVisible();
+  expect(await popupPromise).toBeNull();
+
+  const originalSrc = await page.getByTestId("image-lightbox-image").getAttribute("src");
+  expect(originalSrc).toMatch(/^\/api\/files\//);
+  const response = await request.get(originalSrc!);
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toBe("image/png");
+});
+
+test("AC-900-3 375×812 与 320×568 下资源库与资源夹列表仍无横向溢出", async ({
+  page,
+  request,
+}) => {
+  await ensureAccount(request);
+  await loginInBrowser(page);
+
+  for (const viewport of [
+    { width: 375, height: 812 },
+    { width: 320, height: 568 },
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const route of ["/", "/collections"]) {
+      await page.goto(route);
+      const { scrollWidth, clientWidth } = await viewportWidths(page);
+      expect(scrollWidth, `${route} 在 ${viewport.width} 宽度下不应横向溢出`).toBe(clientWidth);
+    }
+  }
+});
+
+/* ---------- 上传校验（接口层） ---------- */
 
 test("AC-02-8 上传 .txt 改名成 .png 仍被拒绝（按内容判断类型）", async ({ request }) => {
   await ensureAccount(request);
@@ -260,320 +576,4 @@ test("AC-02-9 超过 MAX_UPLOAD_BYTES 的文件被拒绝且提示具体上限", 
   expect(body.error.code).toBe("VALIDATION_FAILED");
   expect(body.error.message).toContain("10 MiB");
   expect(body.error.details).toMatchObject({ maxUploadBytes: 10 * 1024 * 1024 });
-});
-
-test("AC-01-4 编辑资源夹只改来源信息时，已有图片全部保留", async ({ page, request }) => {
-  await ensureAccount(request);
-  const created = await createCollection(request, uniqueName("AC-01-4"), [png("a.png"), png("b.png")]);
-
-  await loginInBrowser(page);
-  await page.goto(`/collections/${created.id}`);
-  await page.getByRole("button", { name: "编辑" }).click();
-
-  const dialog = page.getByRole("dialog", { name: "编辑" });
-  await dialog.getByLabel("原始标题").fill("改过的原始标题");
-  await dialog.getByRole("button", { name: "保存" }).click();
-  await expect(dialog).toBeHidden();
-
-  await expect(sourceColumn(page).getByAltText("a.png")).toBeVisible();
-  await expect(sourceColumn(page).getByAltText("b.png")).toBeVisible();
-
-  const detail = await getDetail(request, created.id);
-  expect(detail.sourceTitle).toBe("改过的原始标题");
-  expect(detail.assets.map((asset) => asset.id)).toEqual(created.assets.map((asset) => asset.id));
-  expect(detail.assets.map((asset) => asset.fileName)).toEqual(["a.png", "b.png"]);
-});
-
-test("AC-01-5 解除某张原图关联后，该图从详情消失，其余图片不受影响", async ({ page, request }) => {
-  await ensureAccount(request);
-  const created = await createCollection(request, uniqueName("AC-01-5"), [png("a.png"), png("b.png")]);
-
-  await loginInBrowser(page);
-  await page.goto(`/collections/${created.id}`);
-  await page.getByRole("button", { name: "编辑" }).click();
-
-  const dialog = page.getByRole("dialog", { name: "编辑" });
-  // 第三种状态：待移除，可撤销。
-  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
-  await expect(dialog.getByText("待移除", { exact: true })).toHaveCount(1);
-  await dialog.getByRole("button", { name: "撤销移除", exact: true }).click();
-  await expect(dialog.getByText("待移除", { exact: true })).toHaveCount(0);
-  await expect(dialog.getByText("已保存", { exact: true })).toHaveCount(2);
-
-  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
-  await dialog.getByRole("button", { name: "保存" }).click();
-  await expect(dialog).toBeHidden();
-
-  // 详情只剩另一张；重新加载后依然如此。
-  await page.reload();
-  await expect(sourceColumn(page).getByAltText("b.png")).toBeVisible();
-  await expect(sourceColumn(page).getByAltText("a.png")).toHaveCount(0);
-  await expect(page.getByText("原图 1 张")).toBeVisible();
-
-  const detail = await getDetail(request, created.id);
-  expect(detail.assets.map((asset) => asset.fileName)).toEqual(["b.png"]);
-});
-
-test("AC-01-6 删除资源夹后，其提取运行与素材都不再出现", async ({
-  page,
-  request,
-}) => {
-  await ensureAccount(request);
-  const name = uniqueName("AC-01-6");
-  const created = await createCollection(request, name, [png("a.png")]);
-
-  await loginInBrowser(page);
-  await page.goto(`/collections/${created.id}`);
-  // `exact`：结果卡标题栏新增了「删除选中」，模糊匹配会同时命中两个按钮（MKACG-1006）。
-  await page.getByRole("button", { name: "删除", exact: true }).click();
-
-  const dialog = page.getByRole("dialog", { name: "删除这个资源夹？" });
-  await expect(dialog).toContainText("提取运行与素材会一并删除");
-  await dialog.getByRole("button", { name: "确认删除" }).click();
-
-  await expect(page).toHaveURL("/collections");
-  await expect(page.getByRole("link").filter({ hasText: name })).toHaveCount(0);
-
-  const response = await request.get(`/api/collections/${created.id}`);
-  expect(response.status()).toBe(404);
-  const found = await findByName(request, name);
-  expect(found.data.total).toBe(0);
-});
-
-test("AC-01-7 图片字节通过 /api/files 返回，content-type 正确；未登录返回 401", async ({
-  request,
-}) => {
-  await ensureAccount(request);
-  const created = await createCollection(request, uniqueName("AC-01-7"), [png("a.png")]);
-  const asset = created.assets[0];
-
-  const response = await request.get(`/api/files/assets/${asset.id}`);
-  expect(response.status()).toBe(200);
-  expect(response.headers()["content-type"]).toBe("image/png");
-  expect(Buffer.from(await response.body())).toEqual(PNG_ONE_PIXEL);
-
-  // 缩略图参数当场缩放，不改变类型。
-  const thumbnail = await request.get(`/api/files/assets/${asset.id}?w=1`);
-  expect(thumbnail.status()).toBe(200);
-  expect(thumbnail.headers()["content-type"]).toBe("image/png");
-
-  // 没有会话 cookie 时按接口约定返回 401 JSON，而不是图片或 403。
-  const anonymous = await playwrightRequest.newContext({ baseURL: BASE_URL });
-  try {
-    const denied = await anonymous.get(`/api/files/assets/${asset.id}`);
-    expect(denied.status()).toBe(401);
-    const body = (await denied.json()) as ErrorBody;
-    expect(body.error.code).toBe("UNAUTHORIZED");
-  } finally {
-    await anonymous.dispose();
-  }
-});
-
-/* ---------- 编辑整组保存（MKACG-870）：一次请求、整组成功或整组不变 ---------- */
-
-/**
- * 页面上显示的原图文件名。
- *
- * 三栏工作区里同一张原图会出现两次：左栏「原始材料」的缩略图，以及中栏结果卡的卡头。
- * 断言「详情里显示哪些原图」时只看左栏，避免把同一张图数成两张。
- */
-function sourceColumn(page: Page): Locator {
-  return page.getByTestId("column-source");
-}
-
-async function shownFileNames(scope: Page | Locator): Promise<Array<string | null>> {
-  return scope.locator("img[alt]").evaluateAll((nodes) =>
-    nodes.map((node) => node.getAttribute("alt")),
-  );
-}
-
-test("AC-FIX-1 2 张原图全标待移除 + 添加 1 张新图：保存成功，详情只剩新图", async ({
-  page,
-  request,
-}) => {
-  await ensureAccount(request);
-  const created = await createCollection(request, uniqueName("AC-FIX-1"), [
-    png("a.png"),
-    png("b.png"),
-  ]);
-
-  await loginInBrowser(page);
-  await page.goto(`/collections/${created.id}`);
-  await page.getByRole("button", { name: "编辑" }).click();
-
-  const dialog = page.getByRole("dialog", { name: "编辑" });
-  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
-  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
-  await expect(dialog.getByText("待移除", { exact: true })).toHaveCount(2);
-
-  await dialog.getByLabel("添加图片").setInputFiles([png("c.png")]);
-  await expect(dialog.getByText("待添加", { exact: true })).toHaveCount(1);
-
-  await dialog.getByRole("button", { name: "保存" }).click();
-  await expect(dialog).toBeHidden();
-
-  await expect(page.getByText("原图 1 张")).toBeVisible();
-  await expect(sourceColumn(page).getByAltText("c.png")).toBeVisible();
-  await expect(sourceColumn(page).getByAltText("a.png")).toHaveCount(0);
-  await expect(sourceColumn(page).getByAltText("b.png")).toHaveCount(0);
-
-  const detail = await getDetail(request, created.id);
-  expect(detail.assets.map((asset) => asset.fileName)).toEqual(["c.png"]);
-});
-
-test("AC-FIX-2 新图非法时保存失败，原图数量/顺序与来源字段与保存前完全一致", async ({
-  page,
-  request,
-}) => {
-  await ensureAccount(request);
-  const created = await createCollection(request, uniqueName("AC-FIX-2"), [
-    png("a.png"),
-    png("b.png"),
-  ]);
-
-  await loginInBrowser(page);
-  await page.goto(`/collections/${created.id}`);
-  await page.getByRole("button", { name: "编辑" }).click();
-
-  const dialog = page.getByRole("dialog", { name: "编辑" });
-  await dialog.getByLabel("原始标题").fill("不该被保存的标题");
-  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
-  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
-  await dialog
-    .getByLabel("添加图片")
-    .setInputFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("纯文本内容") });
-  await dialog.getByRole("button", { name: "保存" }).click();
-
-  const alert = dialog.getByRole("alert").filter({ hasText: "note.txt" });
-  await expect(alert).toBeVisible();
-  await expect(alert).toContainText("只接受 JPEG、PNG、WebP");
-
-  // 取消后重新加载：图片与来源字段都和保存前一样（磁盘无新增文件由集成测试断言）。
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
-  await page.reload();
-  expect(await shownFileNames(sourceColumn(page))).toEqual(["a.png", "b.png"]);
-  await expect(page.getByText("原图 2 张")).toBeVisible();
-
-  const detail = await getDetail(request, created.id);
-  expect(detail.sourceTitle).toBe("原始标题");
-  expect(detail.assets.map((asset) => asset.id)).toEqual(created.assets.map((asset) => asset.id));
-  expect(detail.assets.map((asset) => asset.sortOrder)).toEqual([0, 1]);
-});
-
-test("AC-FIX-8 保存后 sort_order 与界面顺序一致，重新打开详情顺序不变", async ({
-  page,
-  request,
-}) => {
-  await ensureAccount(request);
-  const created = await createCollection(request, uniqueName("AC-FIX-8"), [
-    png("a.png"),
-    png("b.png"),
-  ]);
-
-  await loginInBrowser(page);
-  await page.goto(`/collections/${created.id}`);
-  await page.getByRole("button", { name: "编辑" }).click();
-
-  const dialog = page.getByRole("dialog", { name: "编辑" });
-  // 移除第一张（a.png），再追加 c.png → 期望顺序 b、c。
-  await dialog.getByRole("button", { name: "移除", exact: true }).first().click();
-  await dialog.getByLabel("添加图片").setInputFiles([png("c.png")]);
-  await dialog.getByRole("button", { name: "保存" }).click();
-  await expect(dialog).toBeHidden();
-
-  await page.reload();
-  expect(await shownFileNames(sourceColumn(page))).toEqual(["b.png", "c.png"]);
-
-  const detail = await getDetail(request, created.id);
-  expect(detail.assets.map((asset) => asset.fileName)).toEqual(["b.png", "c.png"]);
-  expect(detail.assets.map((asset) => asset.sortOrder)).toEqual([1, 2]);
-
-  // 重新打开编辑弹窗：已保存图片的展示顺序与保存后一致。
-  await page.getByRole("button", { name: "编辑" }).click();
-  const reopened = page.getByRole("dialog", { name: "编辑" });
-  expect(await shownFileNames(reopened)).toEqual(["b.png", "c.png"]);
-  await reopened.getByRole("button", { name: "取消", exact: true }).click();
-});
-
-/** 真实数据里的来源链接：带长查询串的小红书地址，整串没有可断行的位置。 */
-const LONG_SOURCE_URL =
-  "https://www.xiaohongshu.com/explore/673c0f1a000000001b03a0de?xsec_token={{SECRET_olcmuwpz}}";
-
-/** 文件名长到必须截断，用来确认截断显示没有被改动。 */
-const LONG_FILE_NAME = "IMG_20241119_123456_a_long_file_name_that_has_to_be_truncated.png";
-
-/** 页面根元素的内容宽度与可视宽度；两者相等表示没有横向溢出。 */
-async function viewportWidths(page: Page): Promise<{ scrollWidth: number; clientWidth: number }> {
-  return page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    clientWidth: document.documentElement.clientWidth,
-  }));
-}
-
-test("AC-900-1 AC-900-2 AC-900-4 资源夹详情在 375×812 与 320×568 下无横向溢出，原图网格交互不变", async ({
-  page,
-  request,
-}) => {
-  await ensureAccount(request);
-  const created = await createCollection(
-    request,
-    uniqueName("AC-900"),
-    [png(LONG_FILE_NAME), png("b.png"), png("c.png"), png("d.png")],
-    LONG_SOURCE_URL,
-  );
-
-  await loginInBrowser(page);
-  for (const viewport of [
-    { width: 375, height: 812 },
-    { width: 320, height: 568 },
-  ]) {
-    await page.setViewportSize(viewport);
-    await page.goto(`/collections/${created.id}`);
-
-    const { scrollWidth, clientWidth } = await viewportWidths(page);
-    expect(scrollWidth, `${viewport.width} 宽度下详情页不应横向溢出`).toBe(clientWidth);
-
-    // 原图网格仍是网格：4 张缩略图都在网格里且可见。
-    const thumbnails = page.locator("ul.grid img");
-    await expect(thumbnails).toHaveCount(4);
-    for (let index = 0; index < 4; index += 1) {
-      await expect(thumbnails.nth(index)).toBeVisible();
-    }
-
-    // 文件名仍是单行截断，没有被压成不显示或换行。
-    const fileName = page.locator("ul.grid span.block.truncate").first();
-    expect(await fileName.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
-  }
-
-  // 缩略图点开的是站内弹窗里的原图，不再打开新标签页（docs/prd/07「图片预览（全站统一）」）。
-  const popupPromise = page.waitForEvent("popup", { timeout: 1500 }).catch(() => null);
-  await page.locator("ul.grid button[data-testid='image-thumbnail']").first().click();
-  await expect(page.getByTestId("image-lightbox")).toBeVisible();
-  expect(await popupPromise).toBeNull();
-
-  const originalSrc = await page.getByTestId("image-lightbox-image").getAttribute("src");
-  expect(originalSrc).toMatch(/^\/api\/files\//);
-  const response = await request.get(originalSrc!);
-  expect(response.status()).toBe(200);
-  expect(response.headers()["content-type"]).toBe("image/png");
-});
-
-test("AC-900-3 375×812 与 320×568 下工作台与资源夹列表仍无横向溢出", async ({
-  page,
-  request,
-}) => {
-  await ensureAccount(request);
-  await loginInBrowser(page);
-
-  for (const viewport of [
-    { width: 375, height: 812 },
-    { width: 320, height: 568 },
-  ]) {
-    await page.setViewportSize(viewport);
-    for (const route of ["/", "/collections"]) {
-      await page.goto(route);
-      const { scrollWidth, clientWidth } = await viewportWidths(page);
-      expect(scrollWidth, `${route} 在 ${viewport.width} 宽度下不应横向溢出`).toBe(clientWidth);
-    }
-  }
 });

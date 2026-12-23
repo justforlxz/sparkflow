@@ -32,11 +32,15 @@ export const SHELL_COPY = {
   brandFull: "拾光 · AI 内容工坊",
   brandShort: "拾光",
   navLabel: "主导航",
+  /** 移动端底部标签栏的无障碍名称（<720px 时它是唯一的顶层导航）。 */
+  mobileNavLabel: "移动端主导航",
   logout: "退出登录",
   logoutShort: "退出",
   currentUserLabel: "当前用户",
   /** 侧栏底部的设置入口：不在导航项里（AC-14-1.1），但页面仍然可达。 */
   settingsLink: "模型与 Agent 设置",
+  /** 移动端顶栏只有一行，设置入口用短文案（AC-14-1.11）。 */
+  settingsShort: "设置",
 } as const;
 
 /** 当前路径是否属于该导航项。`/` 只匹配自己，其余匹配自身与子路径。 */

@@ -556,3 +556,65 @@ test("AC-14 界面提醒：三步流程与记录操作按钮真的可见（opaci
   await expect(page.getByTestId("record-row")).toHaveCount(1);
   expect(await isClickable(page, "record-row")).toBe(true);
 });
+
+test("AC-14-1.11 375×812 不显示侧边栏；底部标签栏两入口可点、当前项高亮；设置与退出仍可达", async ({
+  page,
+  request,
+}) => {
+  await collectionWithAssets(request, "AC-14-1-11", 1);
+  await loginInBrowser(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+
+  // 移动端不显示侧栏，正文也不再留 64px 左缩进。
+  await expect(page.locator('aside[aria-label="应用侧栏"]')).toBeHidden();
+  const mainMargin = await page.evaluate(
+    () => getComputedStyle(document.querySelector("main") as HTMLElement).marginLeft,
+  );
+  expect(mainMargin).toBe("0px");
+
+  // 底部标签栏：两个入口、当前项高亮、计数徽标、触控目标 ≥44px。
+  const bar = page.getByTestId("mobile-tab-bar");
+  await expect(bar).toBeVisible();
+  const items = bar.locator("a");
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText("资源库");
+  await expect(items.nth(1)).toContainText("资源夹");
+  await expect(page.getByTestId("mobile-nav-library")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("mobile-nav-collections")).not.toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(page.getByTestId("mobile-nav-count-collections")).toHaveText(/^\d+$/);
+  for (const item of await items.all()) {
+    const box = await item.boundingBox();
+    expect(box?.height ?? 0, "触控目标高度").toBeGreaterThanOrEqual(44);
+  }
+
+  // 点「资源夹」：页面切过去，高亮跟着走。
+  await page.getByTestId("mobile-nav-collections").click();
+  await expect(page).toHaveURL("/collections");
+  await expect(page.getByTestId("mobile-nav-collections")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("mobile-nav-library")).not.toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await page.getByTestId("mobile-nav-library").click();
+  await expect(page).toHaveURL("/");
+
+  // 设置与退出登录仍可达。
+  await page.getByTestId("mobile-settings").click();
+  await expect(page).toHaveURL("/settings");
+  await page.goto("/");
+  await expect(page.getByTestId("mobile-logout")).toBeVisible();
+
+  // 桌面：侧栏回来，底部标签栏消失。
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator('aside[aria-label="应用侧栏"]')).toBeVisible();
+  await expect(page.getByTestId("mobile-tab-bar")).toBeHidden();
+  const desktopMargin = await page.evaluate(
+    () => getComputedStyle(document.querySelector("main") as HTMLElement).marginLeft,
+  );
+  expect(desktopMargin).not.toBe("0px");
+});

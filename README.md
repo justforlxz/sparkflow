@@ -24,7 +24,8 @@ devcontainer exec --workspace-folder . pnpm dev     # http://localhost:3000，�
 ```
 
 生产部署见 [docs/development.md](docs/development.md) 第 4 节（`cp .env.example .env` 后
-`docker compose up -d --build`）。忘记密码用 `pnpm auth:reset-password <email>`
+`docker compose up -d --build`）。k8s 部署见 [docs/k8s.md](docs/k8s.md)（清单在 homelab 仓库
+`homenas` 的 `k8s/sparkflow/`）。忘记密码用 `pnpm auth:reset-password <email>`
 （改密码并撤销该账号全部会话）。
 
 ## 文档索引
@@ -36,6 +37,7 @@ devcontainer exec --workspace-folder . pnpm dev     # http://localhost:3000，�
 | [docs/prd/](docs/prd/) | 10 份功能文档，每份含设计契约与可执行验收标准 |
 | [docs/architecture.md](docs/architecture.md) | 分层、横切点、扩展点 |
 | [docs/development.md](docs/development.md) | devcontainer、命令、迁移、部署、备份 |
+| [docs/k8s.md](docs/k8s.md) | 部署到 Kubernetes：清单位置、环境变量、探针、GHCR 私有包、备份 |
 | [docs/acceptance.md](docs/acceptance.md) | 三层验收、每个功能的 spec、合并协议、全量验收 |
 | [docs/adr/](docs/adr/) | 架构决策记录 |
 | [AGENTS.md](AGENTS.md) | 给编码代理的仓库约定 |

@@ -9,16 +9,24 @@ import pg from "pg";
  */
 async function warmUp(): Promise<void> {
   const port = Number(process.env.E2E_PORT ?? 3100);
-  for (const path of ["/api/health", "/login"]) {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // 每条路径连续两次 200/302 才算编译稳定：第一次把路由编译出来，
+  // 编译完成的瞬间 Next 还会再推一次 HMR 更新，刚连上的浏览器可能整页刷新一次。
+  for (const path of ["/api/health", "/login", "/login"]) {
     const url = `http://127.0.0.1:${port}${path}`;
     for (let attempt = 0; attempt < 60; attempt += 1) {
       try {
         const response = await fetch(url, { redirect: "manual" });
-        if (response.ok || response.status === 302) break;
+        if (response.ok || response.status === 302) {
+          await sleep(1500);
+          const again = await fetch(url, { redirect: "manual" });
+          if (again.ok || again.status === 302) break;
+        }
       } catch {
         // 服务还没起来：等一会儿再试。
       }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await sleep(1000);
     }
   }
 }
